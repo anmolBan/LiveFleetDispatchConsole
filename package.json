@@ -1,0 +1,11 @@
+{
+  "name": "live-fleet-dispatch-console",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "workspaces": ["backend", "web"],
+  "scripts": {
+    "test": "npm test --workspace backend",
+    "typecheck": "npm run typecheck --workspaces"
+  }
+}

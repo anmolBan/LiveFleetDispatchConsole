@@ -1,0 +1,7 @@
+[
+  { "name": "North Zone",   "west": 77.52, "south": 12.99, "east": 77.68, "north": 13.04 },
+  { "name": "West Zone",    "west": 77.52, "south": 12.95, "east": 77.57, "north": 12.99 },
+  { "name": "Central Zone", "west": 77.57, "south": 12.95, "east": 77.62, "north": 12.99 },
+  { "name": "East Zone",    "west": 77.62, "south": 12.95, "east": 77.68, "north": 12.99 },
+  { "name": "South Zone",   "west": 77.52, "south": 12.90, "east": 77.68, "north": 12.95 }
+]
