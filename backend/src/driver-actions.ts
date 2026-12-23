@@ -4,7 +4,7 @@ import { transaction, type Pool } from './db.ts';
 import { AppError } from './errors.ts';
 import { appendEvent } from './events.ts';
 
-const PICKUP_STOP_S = 60; // expected time spent collecting the parcel
+export const PICKUP_STOP_S = 60; // expected time spent collecting the parcel
 
 type Current = { order_id: number; run_id: number; sim_now: Date; pickup: LonLat; dropoff: LonLat };
 

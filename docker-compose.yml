@@ -3,6 +3,9 @@ name: fleet-dispatch
 services:
   db:
     image: postgis/postgis:16-3.4
+    # Without this, PostgreSQL adopts any health check that Docker gave up on. When that one dies,
+    # PostgreSQL thinks one of its own processes crashed and restarts, cutting every connection.
+    init: true
     environment:
       POSTGRES_USER: fleet
       POSTGRES_PASSWORD: fleet
@@ -15,7 +18,7 @@ services:
       # -h forces TCP: the image's first-run setup server only listens on the socket
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U fleet -d fleet"]
       interval: 2s
-      timeout: 3s
+      timeout: 10s
       retries: 60
 
   osrm:
@@ -37,6 +40,7 @@ services:
       DATABASE_URL: postgres://fleet:fleet@db:5432/fleet
       OSRM_URL: http://osrm:5000
       SIMULATOR_KEY: ${SIMULATOR_KEY:-local-simulator-key}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
       PORT: "4000"
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
     ports:

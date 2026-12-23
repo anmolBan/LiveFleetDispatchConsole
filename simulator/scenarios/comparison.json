@@ -1,0 +1,13 @@
+{
+  "name": "comparison",
+  "seed": 1,
+  "startsAt": "2026-01-05T09:00:00+05:30",
+  "durationMinutes": 300,
+  "drivers": 10,
+  "speed": 10,
+  "policy": "nearest",
+  "idle": "wait",
+  "orders": { "count": 40, "arriveMinutes": [0, 90], "deadlineMinutes": [30, 60] },
+  "gps": { "noiseM": 4, "badReadingChance": 0.01, "signalDropChance": 0.002, "signalDropSeconds": [5, 25] },
+  "behaviour": { "respondSeconds": [5, 5], "rejectChance": 0, "ignoreChance": 0, "stopSeconds": [60, 60] }
+}

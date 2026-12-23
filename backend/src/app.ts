@@ -3,6 +3,7 @@ import websocket from '@fastify/websocket';
 import { DRIVER_CLOSED } from '@fleet/shared';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { Ai } from './ai.ts';
 import { assignOrder } from './assign.ts';
 import { currentDispatcher, findDispatcher, registerAuth, requireDispatcher, SESSION_COOKIE } from './auth.ts';
 import type { Pool } from './db.ts';
@@ -13,17 +14,19 @@ import { orderRequest } from './messages.ts';
 import { createOrder } from './orders.ts';
 import { readSnapshot, readTrack, readZoneTotals } from './queries.ts';
 import { Simulation } from './simulation.ts';
+import { suggestDrivers } from './suggestions.ts';
 
 const id = z.number().int().positive().max(2_147_483_647);
 const idInUrl = z.object({ id: z.coerce.number().pipe(id) });
 
-export type AppOptions = { pool: Pool; osrmUrl: string; simulatorKey: string; cookieSecure: boolean; logger?: boolean };
+export type AppOptions = { pool: Pool; osrmUrl: string; simulatorKey: string; cookieSecure: boolean; groqKey: string | null; groqUrl: string; logger?: boolean };
 
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const { pool } = options;
   const app = Fastify({ logger: options.logger ? { level: 'warn' } : false });
   const hub = new DispatcherHub(pool);
-  const simulation = new Simulation(pool, hub, options.osrmUrl);
+  const ai = new Ai(pool, options.groqKey, options.groqUrl);
+  const simulation = new Simulation(pool, hub, options.osrmUrl, ai);
 
   app.setErrorHandler((error: Error & { statusCode?: number }, request, reply) => {
     if (error instanceof AppError) {
@@ -97,6 +100,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       hub.eventsChanged();
       return reply.status(201).send(order);
     });
+
+    dispatch.post('/api/orders/:id/suggestions', async (request) =>
+      suggestDrivers(pool, options.osrmUrl, ai, idInUrl.parse(request.params).id));
 
     dispatch.post('/api/orders/:id/assign', async (request, reply) => {
       const { id: orderId } = idInUrl.parse(request.params);

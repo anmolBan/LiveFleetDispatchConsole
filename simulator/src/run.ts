@@ -11,6 +11,8 @@ export type RunOptions = {
   key: string;
   /** Run as fast as the backend can keep up, ignoring the scenario's speed. */
   unlimited?: boolean;
+  /** End as soon as every order is delivered, and let no person drive. */
+  comparison?: boolean;
   onProgress?: (minutes: number, actualSpeed: number) => void;
 };
 
@@ -35,6 +37,7 @@ export async function runScenario(scenario: Scenario, options: RunOptions): Prom
       speed: scenario.speed,
       now: start,
       drivers: newDrivers,
+      allowDriverApps: !options.comparison,
     });
     const reply = await connection.receive();
     if (reply.type !== 'started') throw new Error(`Expected "started" but got "${reply.type}"`);
@@ -43,6 +46,7 @@ export async function runScenario(scenario: Scenario, options: RunOptions): Prom
     const interval = 1000 / scenario.speed;
     const startedAt = performance.now();
     let due = startedAt;
+    let undelivered = orders.length;
 
     for (let tick = 1; tick <= totalSeconds; tick++) {
       const now = start + tick * 1000;
@@ -66,11 +70,16 @@ export async function runScenario(scenario: Scenario, options: RunOptions): Prom
         if (answer.type === 'taken_over') drivers.get(answer.driverId)?.takenOver();
         if (answer.type === 'released') drivers.get(answer.driverId)?.released(answer.position, answer.odometerM, answer.job, now);
         if (answer.type === 'ack') {
-          for (const result of answer.results) drivers.get(result.driverId)?.receiveResult(result, now);
+          for (const result of answer.results) {
+            drivers.get(result.driverId)?.receiveResult(result, now);
+            const action = actions.find(({ actionId }) => actionId === result.actionId);
+            if (result.ok && action?.type === 'delivered') undelivered -= 1;
+          }
           break;
         }
       }
 
+      if (options.comparison && undelivered === 0) break;
       if (tick % 300 === 0) options.onProgress?.(tick / 60, (tick * 1000) / (performance.now() - startedAt));
       if (!options.unlimited) {
         // After a delay, carry on at normal pace instead of rushing to catch up

@@ -38,6 +38,7 @@ export const fromSimulator: z.ZodType<FromSimulator> = z.discriminatedUnion('typ
     speed: z.number().positive(),
     now: z.number(),
     drivers: z.array(z.object({ id, name: z.string(), vehicle: z.enum(['bike', 'scooter', 'van']), position: lonLat })).min(1),
+    allowDriverApps: z.boolean(),
   }),
   z.object({
     type: z.literal('tick'),

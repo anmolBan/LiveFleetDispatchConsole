@@ -20,6 +20,7 @@ export class SimulatedDriver {
   private waitUntil = 0;
   private noSignalUntil = 0;
   private offer: (Offer & { respondAt: number; answer: 'accept' | 'reject' }) | null = null;
+  private answering = false;
 
   constructor(id: number, position: LonLat, scenario: Scenario) {
     this.id = id;
@@ -62,6 +63,7 @@ export class SimulatedDriver {
       if (this.follower.done) this.arrive(now);
     }
     if (this.offer && now >= this.offer.respondAt) {
+      this.answering = true;
       return this.act(now, { type: this.offer.answer, assignmentId: this.offer.assignmentId });
     }
     if (this.phase === 'at_pickup' && now >= this.waitUntil) return this.act(now, { type: 'picked_up', orderId: this.orderId });
@@ -71,7 +73,9 @@ export class SimulatedDriver {
 
   receiveResult(result: ActionResult, now: number): void {
     if (!result.ok && result.retry) return; // The same step is tried again next second
-    this.offer = null;
+    // The result of a delivery can arrive together with the next offer, which must stay
+    if (this.answering) this.offer = null;
+    this.answering = false;
     if (!result.ok) {
       console.warn(`Driver ${this.id}: action refused (${result.code})`);
       if (this.phase === 'at_pickup' || this.phase === 'at_dropoff') this.becomeIdle(now);

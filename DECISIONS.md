@@ -111,3 +111,39 @@
 - **Chosen:** our own, with 5 MB of Bengaluru roads stored in the repository.
 - **Why:** no limits, and reviewers do not depend on a download service. All of southern India would be 562 MB.
 - **Trade-off:** drivers cannot leave the mapped area, and travel times ignore live traffic.
+
+## AI ranks drivers, our code calculates the facts
+- **Options:** let the AI look at raw data and answer freely, use only a formula, or give the AI finished figures to judge.
+- **Chosen:** our code finds free drivers, real road times and deadline margins. The AI ranks the best six and explains its choice.
+- **Why:** language models are unreliable at arithmetic and may invent things. The listed reasons are always our own figures.
+- An answer that names an unknown driver is refused. A sentence with a number that is not in the facts is not shown.
+- **Trade-off:** a sentence can still describe a correct number badly, so the figures are always shown next to it.
+- If no AI answers, the formula ranks: minutes to the pickup, plus 3 for every minute late, plus the extra minutes that
+  another waiting order would lose if this driver were used here.
+
+## Groq for AI, only when asked
+- **Options:** Groq, Google Gemini, or a model on the reviewer's own computer.
+- **Chosen:** Groq. One free key covers both text and speech, answers take about a second, and no large download is needed.
+- **Trade-off:** each model allows only 100 requests a day. So suggestions are made on request, not for every order, a
+  second and third model take over when one is used up, and every answer is saved and reused for the same question.
+- Only driver numbers, order codes and travel figures are sent, never names.
+
+## The database container has an init process
+- PostgreSQL restarted itself twice while the computer was overloaded, cutting every connection.
+- **Cause:** Docker gave up on a slow health check, PostgreSQL adopted the leftover process, and took its end for a crash of its own.
+- **Chosen:** `init: true`, so another process handles leftovers.
+- **Checked:** the same leftover process restarts PostgreSQL without this setting and does nothing with it.
+
+## Comparing AI with the nearest-driver rule
+- **Chosen:** play the same shift once per method and change only the choice of driver.
+- A third method, our formula without AI, shows whether an improvement comes from the AI or from better figures.
+- The simulated clock stands still while the AI thinks, so its speed does not change the result. In real life an answer takes about a second.
+- When the limit per minute is used up, a comparison waits for the same model instead of switching to another one.
+- The scenario has too few drivers on purpose. In a trial with 12 drivers the nearest-driver rule alone got 38 and 40 of 40 on time, which leaves nothing to improve.
+- **Trade-off:** the AI played three shifts because of the daily limit. The formula played ten, to separate skill from luck.
+- The AI's answers are stored in the repository and found again by the exact question. Changing the instructions or the
+  scenario needs a key and new answers: run `compare`, then `npm run ai:save --workspace backend`.
+
+## A driver who missed an order can be asked again
+- **Options:** never offer the same order to the same driver again, or allow it after a while.
+- **Chosen:** after 10 minutes. With "never", an order that everyone had refused once was stuck for the rest of the shift.

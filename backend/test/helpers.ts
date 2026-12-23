@@ -15,12 +15,16 @@ export const SIMULATOR_KEY = 'key-for-tests';
 
 export type TestServer = { url: string; simulatorUrl: string; pool: Pool; close: () => Promise<void> };
 
-/** Starts a real server on its own throwaway database, so tests never touch the demo data. */
-export async function startServer(name: string): Promise<TestServer> {
+/**
+ * Starts a real server on its own throwaway database, so tests never touch the demo data.
+ * The AI is off unless a stand-in for it is given; tests never call the real one.
+ */
+export async function startServer(name: string, groqUrl?: string): Promise<TestServer> {
   const database = `fleet_test_${name}`;
   const admin = createPool(config.databaseUrl, 1);
   await admin.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
-  await admin.query(`CREATE DATABASE ${database}`);
+  // Copying the image's own PostGIS template is far less work than installing PostGIS for every suite
+  await admin.query(`CREATE DATABASE ${database} TEMPLATE template_postgis`);
 
   const url = new URL(config.databaseUrl);
   url.pathname = `/${database}`;
@@ -30,7 +34,10 @@ export async function startServer(name: string): Promise<TestServer> {
   await seed(pool);
   await addDispatcher(pool, tester);
 
-  const app: FastifyInstance = await buildApp({ pool, osrmUrl: config.osrmUrl, simulatorKey: SIMULATOR_KEY, cookieSecure: false });
+  const app: FastifyInstance = await buildApp({
+    pool, osrmUrl: config.osrmUrl, simulatorKey: SIMULATOR_KEY, cookieSecure: false,
+    groqKey: groqUrl ? 'key-for-tests' : null, groqUrl: groqUrl ?? '',
+  });
   await app.listen({ host: '127.0.0.1', port: 0 });
   const { port } = app.server.address() as AddressInfo;
 
@@ -75,7 +82,7 @@ export async function startShift(server: TestServer, driverCount: number, option
     position: [77.6 + i * 0.001, 12.97],
   }));
   const simulator = await Connection.open(server.simulatorUrl, SIMULATOR_KEY);
-  simulator.send({ type: 'start', scenario: 'test', policy: 'manual', seed: 1, speed: 1, now: START, drivers, ...options });
+  simulator.send({ type: 'start', scenario: 'test', policy: 'manual', seed: 1, speed: 1, now: START, drivers, allowDriverApps: true, ...options });
   await simulator.receive();
   return simulator;
 }

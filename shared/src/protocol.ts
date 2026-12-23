@@ -49,6 +49,8 @@ export type StartMessage = {
   speed: number;
   now: number;
   drivers: NewDriver[];
+  /** Whether people may take over drivers. A forgotten driver page would spoil a comparison. */
+  allowDriverApps: boolean;
 };
 
 /** Everything that happened in one simulated second. */
@@ -67,7 +69,18 @@ export type FromSimulator = StartMessage | TickMessage | { type: 'finish' };
 
 export type Offer = { assignmentId: number; orderId: number; driverId: number; expiresAt: number };
 
-export type RunSummary = { orders: number; delivered: number; onTime: number; distanceKm: number };
+export type RunSummary = {
+  orders: number;
+  delivered: number;
+  onTime: number;
+  /** All late minutes added up. */
+  lateMinutes: number;
+  /** Average time from creation to delivery. */
+  averageMinutes: number;
+  distanceKm: number;
+  /** How automatic choices were made when the formula or the AI chose. noChoice: only one driver was free. */
+  choices: { ai: number; formula: number; noChoice: number };
+};
 
 export type ToSimulator =
   | { type: 'started'; runId: number }
@@ -142,6 +155,19 @@ export type OrderView = {
 
 /** An order created by hand. The deadline is that many simulated minutes from now. */
 export type OrderRequest = { pickup: LonLat; dropoff: LonLat; minutes: number };
+
+/** One of the best free drivers for an order. */
+export type DriverSuggestion = {
+  driverId: number;
+  eta: string;
+  /** Written by our code from the figures it calculated. */
+  reasons: string[];
+  /** The AI's own sentence, when it ranked the drivers. */
+  comment: string | null;
+};
+
+/** The best drivers first. "score" means the formula ranked them, without AI. */
+export type Suggestions = { source: 'ai' | 'score'; drivers: DriverSuggestion[] };
 
 /** Orders count in the zone of their drop-off, drivers in the zone they are in now. */
 export type ZoneTotals = {

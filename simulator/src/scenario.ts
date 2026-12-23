@@ -13,7 +13,7 @@ const scenarioSchema = z.strictObject({
   durationMinutes: z.number().positive(),
   drivers: z.number().int().positive(),
   speed: z.number().positive(),
-  policy: z.enum(['manual', 'nearest']),
+  policy: z.enum(['manual', 'nearest', 'score', 'ai']),
   /** What drivers without an order do: drive around, or park and wait. */
   idle: z.enum(['roam', 'wait']),
   orders: z.strictObject({

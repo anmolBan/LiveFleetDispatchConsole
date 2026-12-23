@@ -2,6 +2,7 @@ import { distanceM, PathFollower, type Leg } from '@fleet/shared';
 import { expect, test } from 'vitest';
 import { SIMULATOR_KEY, startServer } from '../../backend/test/helpers.ts';
 import { config } from '../../backend/src/config.ts';
+import { SimulatedDriver } from '../src/driver.ts';
 import { runScenario } from '../src/run.ts';
 import { createDrivers, createOrders, loadScenario } from '../src/scenario.ts';
 
@@ -56,4 +57,20 @@ test('following a path covers its full length, whatever the step size', () => {
     expect(covered).toBeCloseTo(length, 3);
     expect(follower.position).toEqual([77.601, 12.972]);
   }
+});
+
+test('a driver answers an offer that arrives in the same second as the result of a delivery', async () => {
+  const scenario = await loadScenario('comparison'); // drivers there answer after 5 seconds
+  const driver = new SimulatedDriver(1, [77.6, 12.97], scenario);
+  const leg: Leg = { points: [[77.6, 12.97], [77.601, 12.97]], seconds: [0, 10] };
+  driver.released([77.6, 12.97], 0, { orderId: 7, nextStop: 'dropoff', legs: [leg] }, 0);
+  let now = 0;
+  const next = () => driver.step((now += 1000));
+  let action = next();
+  while (!action) action = next();
+  expect(action).toMatchObject({ type: 'delivered', orderId: 7 });
+
+  driver.receiveOffer({ assignmentId: 8, orderId: 9, driverId: 1, expiresAt: now + 30_000 }, now);
+  driver.receiveResult({ actionId: action.actionId, driverId: 1, ok: true, job: null }, now);
+  expect(Array.from({ length: 5 }, next).at(-1)).toMatchObject({ type: 'accept', assignmentId: 8 });
 });

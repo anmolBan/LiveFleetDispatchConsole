@@ -37,3 +37,21 @@ export async function findRoute(osrmUrl: string, stops: LonLat[]): Promise<Leg[]
 }
 
 export const legSeconds = (leg: Leg): number => leg.seconds.at(-1) ?? 0;
+
+/** Driving time and distance from every source to every destination. Null where no road leads there. */
+export async function travelTable(
+  osrmUrl: string,
+  sources: LonLat[],
+  destinations: LonLat[],
+): Promise<{ seconds: (number | null)[][]; metres: (number | null)[][] }> {
+  const path = [...sources, ...destinations].map(([lon, lat]) => `${lon.toFixed(6)},${lat.toFixed(6)}`).join(';');
+  const from = sources.map((_, i) => i).join(';');
+  const to = destinations.map((_, i) => sources.length + i).join(';');
+  const response = await fetch(
+    `${osrmUrl}/table/v1/driving/${path}?sources=${from}&destinations=${to}&annotations=duration,distance`,
+    { signal: AbortSignal.timeout(5000) },
+  );
+  const body = (await response.json()) as { code: string; durations: (number | null)[][]; distances: (number | null)[][] };
+  if (body.code !== 'Ok') throw new Error(`No travel times: ${body.code}`);
+  return { seconds: body.durations, metres: body.distances };
+}

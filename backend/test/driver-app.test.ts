@@ -1,4 +1,4 @@
-import type { Fix, Policy } from '@fleet/shared';
+import type { Fix, StartMessage } from '@fleet/shared';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'vitest';
 import type { Connection } from '../../simulator/src/connection.ts';
 import { DriverSession, type DriverView } from '../../web/lib/driver-session.ts';
@@ -23,7 +23,7 @@ beforeEach(async () => {
 });
 afterEach(() => apps.forEach((app) => app.session.stop()));
 
-async function newShift(options: { speed?: number; policy?: Policy } = {}) {
+async function newShift(options: Partial<StartMessage> = {}) {
   simulator?.close();
   simulator = await startShift(server, 3, options);
   second = 0;
@@ -122,7 +122,7 @@ test('a person has 30 real seconds, whatever the speed', async () => {
   await expect.poll(() => again.view.work?.offer?.expiresAt).toBe(START + 600_000);
   again.session.reject();
   await expect.poll(async () => (await order(second_!)).assignment).toBe('rejected');
-  expect(again.view.work).toBe(null);
+  await expect.poll(() => again.view.work).toBe(null);
 });
 
 test('the simulator cannot move or answer for a driver that a person controls', async () => {
@@ -213,4 +213,14 @@ test('the app follows to a new shift, and waits when its driver is missing', asy
   simulator.close();
   simulator = await startShift(server, 3);
   await expect.poll(() => app.view, { timeout: 5000 }).toMatchObject({ connection: 'online', now: START });
+});
+
+test('an open driver app stays out of a comparison and returns afterwards', async () => {
+  const app = await open(1);
+  await newShift({ allowDriverApps: false });
+  await expect.poll(() => app.view).toMatchObject({ connection: 'waiting', reason: 'A comparison is running, so nobody can drive now' });
+  await tick();
+  expect((await driver(1)).controlled_by).toBe('simulator');
+  await newShift();
+  await expect.poll(() => app.view.connection).toBe('online');
 });

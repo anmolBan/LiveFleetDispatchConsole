@@ -3,7 +3,8 @@ import {
   type Offer, type RunSummary, type StartMessage, type TickMessage, type ToDriver, type ToSimulator,
 } from '@fleet/shared';
 import type { WebSocket } from 'ws';
-import { assignNearest } from './auto-dispatch.ts';
+import type { Ai } from './ai.ts';
+import { assignAutomatically } from './auto-dispatch.ts';
 import { transaction, type Pool } from './db.ts';
 import type { DispatcherHub } from './dispatcher-hub.ts';
 import { applyDriverAction, saveRoute } from './driver-actions.ts';
@@ -19,6 +20,7 @@ type Run = {
   id: number;
   policy: StartMessage['policy'];
   speed: number;
+  allowDriverApps: boolean;
   now: number;
   sentAt: number;
   gps: GpsFilter;
@@ -37,15 +39,17 @@ export class Simulation {
   private readonly pool: Pool;
   private readonly hub: DispatcherHub;
   private readonly osrmUrl: string;
+  private readonly ai: Ai;
   private socket: WebSocket | null = null;
   private run: Run | null = null;
   private readonly driverApps = new Map<number, WebSocket>();
   private queue: Promise<void> = Promise.resolve();
 
-  constructor(pool: Pool, hub: DispatcherHub, osrmUrl: string) {
+  constructor(pool: Pool, hub: DispatcherHub, osrmUrl: string, ai: Ai) {
     this.pool = pool;
     this.hub = hub;
     this.osrmUrl = osrmUrl;
+    this.ai = ai;
   }
 
   /** The newest simulator wins, so starting another scenario replaces the running one. */
@@ -128,6 +132,7 @@ export class Simulation {
   private async takeOver(socket: WebSocket, driverId: number): Promise<void> {
     const { run } = this;
     if (!run) return socket.close(DRIVER_CLOSED.unavailable, 'No shift is running');
+    if (!run.allowDriverApps) return socket.close(DRIVER_CLOSED.unavailable, 'A comparison is running, so nobody can drive now');
     const { rows } = await this.pool.query<{ name: string; vehicle: string }>('SELECT name, vehicle FROM drivers WHERE id = $1', [driverId]);
     const { epoch, position, odometerM, work, job } = await changeControl(this.pool, this.osrmUrl, run.id, driverId, 'human');
     if (run.notSimulated.get(driverId) !== 'human') this.send({ type: 'taken_over', driverId });
@@ -237,8 +242,10 @@ export class Simulation {
     this.hub.forgetPositions();
     this.hub.eventsChanged();
     this.closeDriverApps('A new shift is starting');
-    const { policy, speed } = message;
-    return { id: runId, policy, speed, now: message.now, sentAt: Date.now(), gps: new GpsFilter(), notSimulated: new Map() };
+    const { policy, speed, allowDriverApps, now: startsAt } = message;
+    return {
+      id: runId, policy, speed, allowDriverApps, now: startsAt, sentAt: Date.now(), gps: new GpsFilter(), notSimulated: new Map(),
+    };
   }
 
   private async tick(run: Run, message: TickMessage): Promise<ActionResult[]> {
@@ -263,7 +270,7 @@ export class Simulation {
     }
 
     const expired = await this.expireOffers(run.id, now);
-    const offers = run.policy === 'nearest' ? await assignNearest(this.pool, run.id) : [];
+    const offers = await assignAutomatically(this.pool, this.osrmUrl, this.ai, run.id, run.policy);
     for (const offer of offers) this.offer(offer);
 
     if (actions.length || message.orders.length || expired || offers.length) this.hub.eventsChanged();
@@ -324,7 +331,16 @@ export class Simulation {
         `SELECT count(*) AS orders,
                 count(*) FILTER (WHERE status = 'delivered') AS delivered,
                 count(*) FILTER (WHERE status = 'delivered' AND delivered_at <= deadline) AS "onTime",
-                (SELECT coalesce(sum(odometer_m), 0) / 1000 FROM driver_state WHERE run_id = $1) AS "distanceKm"
+                coalesce(sum(greatest(0, extract(epoch FROM delivered_at - deadline))) / 60, 0)::float8 AS "lateMinutes",
+                coalesce(avg(extract(epoch FROM delivered_at - created_at)) / 60, 0)::float8 AS "averageMinutes",
+                -- Added up in a fixed order, because decimals added in another order can differ in the last digit
+                (SELECT coalesce(sum(odometer_m ORDER BY driver_id), 0) / 1000 FROM driver_state WHERE run_id = $1) AS "distanceKm",
+                (SELECT json_build_object(
+                          'ai', count(*) FILTER (WHERE s.source = 'ai'),
+                          'formula', count(*) FILTER (WHERE s.source = 'score' AND jsonb_array_length(s.candidates) > 1),
+                          'noChoice', count(*) FILTER (WHERE jsonb_array_length(s.candidates) = 1))
+                 FROM suggestions s JOIN orders o ON o.id = s.order_id
+                 WHERE o.run_id = $1 AND o.created_by IS NULL) AS choices
          FROM orders WHERE run_id = $1`,
         [run.id],
       );

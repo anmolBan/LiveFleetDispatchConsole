@@ -15,7 +15,9 @@ A real-time dispatch system: drivers stream their location, dispatchers assign o
 | Driver app: take over a driver, accept or reject, pick up, deliver | Done |
 | Creating orders in the app | Done |
 | Drivers and orders per zone | Done |
-| AI features | Not started |
+| AI: best three drivers for an order, with reasons | Done |
+| AI: comparison with the nearest-driver rule | Done |
+| AI: copilot, voice notes | Not started |
 | Dispatcher reconnects without missing events | Done |
 | Driver offline sync, scale test | Not started |
 
@@ -36,6 +38,13 @@ Open http://localhost:3000. Two demo dispatchers are created for you; their logi
 The database is on port 5433, so it does not clash with a PostgreSQL you already run.
 To change ports, copy `.env.example` to `.env`.
 
+**AI key (optional).** Create a free key at https://console.groq.com and put it in a file named `.env` in this folder,
+then run `docker compose up -d` again. Without a key everything still works, with simpler rules instead of AI.
+
+```
+GROQ_API_KEY=your-key
+```
+
 To start again with fresh demo data (**this deletes everything in this project's database**):
 
 ```
@@ -54,12 +63,13 @@ docker compose run --rm simulator normal-shift --speed 10
 |---|---|
 | `normal-shift` | 8 hours, 50 drivers, 240 orders |
 | `quick-check` | 32 minutes, 8 drivers, 14 orders |
+| `comparison` | 10 drivers, 40 orders in 90 minutes; used by `compare` below |
 
 | Option | Meaning |
 |---|---|
 | `--speed 10` | Ten simulated seconds per real second. `max` does not wait at all. |
 | `--drivers 100` | Number of drivers |
-| `--policy manual` | You assign the orders. The default, `nearest`, gives each order to the closest free driver. |
+| `--policy manual` | You assign the orders. The default, `nearest`, gives each order to the closest free driver. `score` lets our formula choose, and `ai` lets the AI choose. |
 | `--seed 5` | A different but equally repeatable shift |
 
 Scenarios are small files in [simulator/scenarios](simulator/scenarios). They also set how often drivers reject or
@@ -86,6 +96,21 @@ ignore offers, lose signal, or report a wrong position. To go back to the standa
 1. Click "New order". Choose the pickup and drop-off from the list, or choose "Choose on the map" and click a point.
 2. Set how many minutes the driver has, and create it. It appears first in the list, named MAN-001 and so on.
 3. Choose a driver for it. Automatic assignment never touches orders you create.
+
+**Driver suggestions**
+1. Run `docker compose run --rm simulator quick-check --policy manual --speed 1`, so new orders wait for you.
+2. Click "Suggest drivers" under a new order. You get the best three free drivers, each with reasons: minutes to the
+   pickup by road, time left before the deadline, and whether another order needs that driver more.
+3. The box says "Ranked by AI", or "without AI" when there is no key or the free limit is used up.
+4. Click "Assign" next to the driver you want.
+
+**AI against the nearest-driver rule** (about 4 minutes)
+1. Run `docker compose run --rm simulator compare`. It plays the same 40 orders three times and prints a table.
+2. No key is needed: the AI's answers for shifts 1 to 3 are stored in
+   [backend/seed/ai-answers.json](backend/seed/ai-answers.json).
+3. `compare --shifts 10 --without-ai` plays ten different shifts with the two methods that need no AI (about 25 minutes).
+4. Driver pages cannot take over a driver meanwhile. Please also do not assign orders by hand until it has finished.
+5. Bring back the normal shift with `docker compose up -d simulator`.
 
 **Zones**
 1. The table shows the free and busy drivers in each zone, and the waiting and active orders going to it.
@@ -134,7 +159,8 @@ Tests create their own temporary databases and never touch the demo data. They i
 assignment requests for one driver, checking that exactly one succeeds
 ([backend/test/assign.test.ts](backend/test/assign.test.ts)). Another test plays one scenario twice and checks that
 every event and GPS reading is identical. The driver app is tested with its real connection code, including two open
-tabs, a connection lost in the middle of a tap, and handing a driver over in the middle of an order.
+tabs, a connection lost in the middle of a tap, and handing a driver over in the middle of an order. A stand-in replaces
+the AI, so tests need no key and use none of the free limit.
 
 ## Measured results
 
@@ -151,6 +177,33 @@ about 1.0 s at normal speed. To measure it yourself while a shift is running:
 ```
 docker compose run --rm --entrypoint node simulator src/latency.ts
 ```
+
+### AI suggestions against the nearest-driver rule
+
+Same orders, same drivers, and oldest order first. Only the choice of driver differs. 40 orders and 10 drivers per shift;
+all orders were delivered.
+
+| Shifts | Method | On time | Minutes late, total | Average delivery | Distance |
+|---|---|---|---|---|---|
+| 1 to 3 | Nearest driver | 101 of 120 (84.2%) | 105 | 31.0 min | 2150 km |
+| 1 to 3 | AI suggestions | 104 of 120 (86.7%) | 107 | 30.3 min | 2129 km |
+| 1 to 3 | Our formula | 104 of 120 (86.7%) | 107 | 30.3 min | 2129 km |
+| 1 to 10 | Nearest driver | 323 of 400 (80.8%) | 518 | 32.6 min | 7210 km |
+| 1 to 10 | Our formula | 325 of 400 (81.3%) | 554 | 32.4 min | 7212 km |
+
+**Result: a tie.** The AI delivered 3 more of 120 orders on time and drove 1% less, but that is luck, not skill:
+
+- The AI got the same result as our formula in every shift it played, and over ten shifts the formula's lead disappears.
+  Single shifts went both ways: from 2 more orders on time to 3 fewer.
+- With 10 drivers for 40 orders, usually only one driver was free. In 84 of 120 cases there was nothing to choose.
+- In all 36 real choices the AI took the driver who was quickest by road. That is often also the nearest one.
+- Orders wait because no driver is free, about 4 minutes on average. Choosing **which waiting order** a freed driver gets
+  could matter more than choosing the driver. All methods here take the oldest order first.
+
+What the AI adds today is the explanation for the dispatcher, not better results.
+
+The number of drivers was chosen with the nearest-driver rule only, before any other result was known. In this scenario
+drivers always accept and stops always take a minute, so luck in those does not favour a method.
 
 ## Development
 
