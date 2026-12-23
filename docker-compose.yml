@@ -18,12 +18,25 @@ services:
       timeout: 3s
       retries: 60
 
+  osrm:
+    build: ./osrm
+    ports:
+      - "127.0.0.1:${OSRM_PORT:-5001}:5000"
+    healthcheck:
+      # The image has no curl or wget, so bash opens the port directly
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/5000"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
   backend:
     build:
       context: .
       dockerfile: backend/Dockerfile
     environment:
       DATABASE_URL: postgres://fleet:fleet@db:5432/fleet
+      OSRM_URL: http://osrm:5000
+      SIMULATOR_KEY: ${SIMULATOR_KEY:-local-simulator-key}
       PORT: "4000"
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
     ports:
@@ -31,11 +44,28 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      osrm:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
       interval: 3s
       timeout: 3s
       retries: 40
+
+  # Plays the normal shift. Starting any other scenario takes over from it.
+  simulator:
+    build:
+      context: .
+      dockerfile: simulator/Dockerfile
+    environment:
+      BACKEND_WS_URL: ws://backend:4000/simulator
+      BACKEND_URL: http://backend:4000
+      OSRM_URL: http://osrm:5000
+      SIMULATOR_KEY: ${SIMULATOR_KEY:-local-simulator-key}
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: on-failure
 
   web:
     build:

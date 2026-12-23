@@ -26,7 +26,7 @@ const credentials = z.object({
 
 const hashToken = (token: string) => createHash('sha256').update(token).digest();
 
-async function findDispatcher(pool: Pool, token: string | undefined): Promise<Dispatcher | null> {
+export async function findDispatcher(pool: Pool, token: string | undefined): Promise<Dispatcher | null> {
   if (!token) return null;
   const { rows } = await pool.query<Dispatcher>(
     `SELECT d.id, d.username, d.name

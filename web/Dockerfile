@@ -2,8 +2,11 @@ FROM node:24-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY backend/package.json backend/
+COPY shared/package.json shared/
+COPY simulator/package.json simulator/
 COPY web/package.json web/
-RUN npm ci --workspace web
+RUN npm ci --workspace web --workspace shared
+COPY shared shared
 COPY web web
 # Next.js bakes the /api proxy target in at build time
 ARG BACKEND_URL

@@ -39,3 +39,59 @@
 
 ## TypeScript without a build step in the backend
 - Node 24 runs TypeScript directly, so the backend has no compile step. `npm run typecheck` checks the types.
+
+## WebSockets instead of MQTT
+- **Options:** MQTT with Mosquitto, or WebSockets into the backend.
+- **Chosen:** WebSockets.
+- **Why:** MQTT can redeliver messages, but we would still need our own event numbers and "saved" confirmations.
+- **Trade-off:** no ready-made broker to spread load over several backends.
+
+## The simulator owns the clock
+- **Options:** real time everywhere, or a simulated clock.
+- **Chosen:** each simulated second is one message, and the next starts only after the backend confirms it.
+- **Why:** outcomes do not depend on computer speed, so a scenario repeats exactly, and slow AI answers will not distort the comparison.
+- **Trade-off:** a slow backend slows the shift down instead of falling behind. The scale test has to report that.
+- All readings of one second travel in one message, so this does not test thousands of separate phone connections.
+- If the backend restarts, the simulator starts a new shift instead of resuming.
+
+## 30 seconds to accept
+- A person gets 30 real seconds. A simulated driver gets 30 simulated seconds, so results are the same at any speed.
+- If someone takes over a driver while an offer is open, they get the full 30 seconds once. Reopening the page adds nothing.
+
+## The driver app is a web page that does the driving itself
+- **Options:** the page only shows buttons while the simulator moves the vehicle, or the page moves the vehicle and reports its own GPS.
+- **Chosen:** the page does it, with the same route-following code as the simulator.
+- **Why:** a real phone knows its position without a connection. Offline use needs GPS readings that are made on the device.
+- **Trade-off:** the backend trusts the position it receives, as it would with a phone.
+
+## One controller per driver
+- Taking over raises a number stored with the driver. A page that reconnects must show the current number, so an old tab cannot take the driver back.
+- The backend ignores whatever the simulator sends for that driver, plus one more second after the hand-back, because that second may already have been written.
+- A lost connection or closed tab does not end control. Otherwise the simulator would start driving while the phone is only out of coverage.
+- **Trade-off:** a driver whose tab was closed stays parked until someone opens it again or a new shift starts. Any open order waits with them.
+
+## Driver updates go through an outbox
+- GPS readings and taps wait in a list until the backend confirms them, and are sent again after a lost connection.
+- Every tap has its own ID and every reading its own time, so sending one twice changes nothing.
+- The list is only in memory so far. Closing or reloading the page while offline loses it.
+
+## Routes are stored outside the driver's row
+- PostgreSQL writes a new copy of a row on every update. With the route inside it, each GPS reading copied several kB.
+- **Measured:** 8 drivers grew the table to 26 MB within minutes, and a sped-up shift fell from 60x to 28x. Now it stays at 8 kB and holds about 70x.
+
+## Positions may be skipped, events may not
+- Positions go out at most five times a second, newest only. A slow browser skips some.
+- Events are sent in number order. After a lost connection the browser asks for everything after its last number.
+
+## Bad GPS readings are stored but not shown
+- A reading is bad if it admits to an error above 100 m, or needs a speed above 162 km/h.
+- **Trade-off:** small errors still pass, so markers can sit a few metres beside the road.
+
+## Distance driven comes from the simulator
+- Adding up noisy GPS points overstates distance. Each reading carries an odometer value instead.
+
+## Own OSRM server with a small road file
+- **Options:** the public OSRM server, a paid API, or our own.
+- **Chosen:** our own, with 5 MB of Bengaluru roads stored in the repository.
+- **Why:** no limits, and reviewers do not depend on a download service. All of southern India would be 562 MB.
+- **Trade-off:** drivers cannot leave the mapped area, and travel times ignore live traffic.

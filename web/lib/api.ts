@@ -1,19 +1,5 @@
 export type Dispatcher = { id: number; username: string; name: string };
 
-export type Order = {
-  id: number;
-  code: string;
-  pickupName: string;
-  dropoffName: string;
-  zoneName: string | null;
-  deadline: string;
-  status: 'created' | 'assigned' | 'picked_up' | 'delivered' | 'cancelled';
-  assignmentStatus: 'offered' | 'accepted' | 'completed' | null;
-  driverName: string | null;
-};
-
-export type Driver = { id: number; name: string; vehicle: string; busy: boolean };
-
 export class ApiError extends Error {
   constructor(
     readonly status: number,

@@ -1,0 +1,13 @@
+{
+  "name": "quick-check",
+  "seed": 7,
+  "startsAt": "2026-01-05T09:00:00+05:30",
+  "durationMinutes": 32,
+  "drivers": 8,
+  "speed": 10,
+  "policy": "nearest",
+  "idle": "roam",
+  "orders": { "count": 14, "arriveMinutes": [0, 3], "deadlineMinutes": [25, 45] },
+  "gps": { "noiseM": 4, "badReadingChance": 0.02, "signalDropChance": 0.004, "signalDropSeconds": [5, 25] },
+  "behaviour": { "respondSeconds": [2, 8], "rejectChance": 0.15, "ignoreChance": 0.1, "stopSeconds": [30, 60] }
+}

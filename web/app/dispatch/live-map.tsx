@@ -1,0 +1,175 @@
+'use client';
+
+import type { DriverTrack, LonLat, OrderView } from '@fleet/shared';
+import * as maplibregl from 'maplibre-gl';
+import type { GeoJSONSource } from 'maplibre-gl';
+import { useEffect, useRef, useState } from 'react';
+import { isActive } from '@/lib/format';
+import { GlidingPoint } from '@/lib/glide';
+import type { LiveFeed, LiveState } from '@/lib/live-feed';
+import { collection, line, loadStyle, STOP_COLOURS, stopsLayer } from '@/lib/map';
+
+const CENTRE: LonLat = [77.6, 12.97];
+const NO_SIGNAL_AFTER_MS = 10_000;
+
+export const DRIVER_COLOURS = { free: '#15803d', offered: '#d97706', busy: '#2563eb', noSignal: '#94a3b8' };
+
+type Marker = { point: GlidingPoint; seenAt: number };
+
+type Props = {
+  feed: LiveFeed;
+  state: LiveState;
+  selectedId: number | null;
+  track: DriverTrack | null;
+  onSelect: (driverId: number | null) => void;
+};
+
+function addLayers(map: maplibregl.Map): void {
+  for (const id of ['zones', 'trail', 'route', 'stops', 'drivers']) map.addSource(id, { type: 'geojson', data: collection([]) });
+  map.addLayer({ id: 'zones', type: 'fill', source: 'zones', paint: { 'fill-color': ['get', 'colour'], 'fill-opacity': 0.08 } });
+  map.addLayer({ id: 'zone-borders', type: 'line', source: 'zones', paint: { 'line-color': ['get', 'colour'], 'line-width': 1.5 } });
+  map.addLayer({ id: 'trail', type: 'line', source: 'trail', paint: { 'line-color': '#64748b', 'line-width': 3, 'line-dasharray': [1, 1] } });
+  map.addLayer({ id: 'route', type: 'line', source: 'route', paint: { 'line-color': '#7c3aed', 'line-width': 5, 'line-opacity': 0.7 } });
+  map.addLayer(stopsLayer);
+  map.addLayer({
+    id: 'drivers', type: 'circle', source: 'drivers',
+    paint: {
+      'circle-radius': ['case', ['get', 'selected'], 10, 6.5],
+      'circle-color': ['get', 'colour'],
+      'circle-stroke-width': ['case', ['get', 'selected'], 3, 1.5],
+      'circle-stroke-color': ['case', ['get', 'selected'], '#0f172a', '#ffffff'],
+    },
+  });
+}
+
+const ZONE_COLOURS = ['#0369a1', '#b45309', '#be185d', '#4d7c0f', '#6d28d9'];
+
+export default function LiveMap({ feed, state, selectedId, track, onSelect }: Props) {
+  const container = useRef<HTMLDivElement>(null);
+  const [map, setMap] = useState<maplibregl.Map | null>(null);
+  const markers = useRef(new Map<number, Marker>());
+  const select = useRef(onSelect);
+  const appearance = useRef({ selectedId, status: new Map<number, 'offered' | 'busy'>() });
+
+  useEffect(() => {
+    select.current = onSelect;
+    const status = new Map<number, 'offered' | 'busy'>();
+    for (const order of state.orders) {
+      if (order.driverId !== null && isActive(order)) status.set(order.driverId, order.assignmentStatus === 'offered' ? 'offered' : 'busy');
+    }
+    appearance.current = { selectedId, status };
+  }, [onSelect, selectedId, state.orders]);
+
+  // Create the map once
+  useEffect(() => {
+    let created: maplibregl.Map | null = null;
+    let cancelled = false;
+    void loadStyle().then((style) => {
+      if (cancelled) return;
+      const view = new maplibregl.Map({ container: container.current!, style, center: CENTRE, zoom: 11.6 });
+      created = view;
+      view.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-left');
+      view.on('load', () => {
+        addLayers(view);
+        setMap(view);
+      });
+      view.on('click', (event) => {
+        if (!view.getLayer('drivers')) return;
+        const { x, y } = event.point;
+        const [hit] = view.queryRenderedFeatures([[x - 8, y - 8], [x + 8, y + 8]], { layers: ['drivers'] });
+        select.current(hit ? Number(hit.properties.id) : null);
+      });
+    });
+    return () => {
+      cancelled = true;
+      created?.remove();
+    };
+  }, []);
+
+  // Start from the snapshot; live updates take over from there
+  useEffect(() => {
+    const latest = Math.max(0, ...state.drivers.map((driver) => driver.at));
+    markers.current = new Map(
+      state.drivers.map((driver) => [driver.id, { point: new GlidingPoint(driver.position), seenAt: driver.at || latest }]),
+    );
+  }, [state.drivers]);
+
+  // Glide every driver from where it is drawn now to its newest position
+  useEffect(() => {
+    if (!map) return;
+    let clock = 0;
+    const unsubscribe = feed.onPositions((message) => {
+      clock = message.now;
+      for (const { id, at, position } of message.drivers) {
+        const marker = markers.current.get(id);
+        if (!marker) continue;
+        marker.point.moveTo(position);
+        marker.seenAt = at;
+      }
+    });
+
+    let frame = requestAnimationFrame(function draw(time) {
+      const { selectedId: selected, status } = appearance.current;
+      map.getSource<GeoJSONSource>('drivers')?.setData(
+        collection(
+          [...markers.current].map(([id, marker]) => {
+            const hasSignal = clock - marker.seenAt < NO_SIGNAL_AFTER_MS;
+            return {
+              type: 'Feature',
+              properties: { id, selected: id === selected, colour: DRIVER_COLOURS[hasSignal ? (status.get(id) ?? 'free') : 'noSignal'] },
+              geometry: { type: 'Point', coordinates: marker.point.at(time) },
+            };
+          }),
+        ),
+      );
+      frame = requestAnimationFrame(draw);
+    });
+    return () => {
+      unsubscribe();
+      cancelAnimationFrame(frame);
+    };
+  }, [map, feed]);
+
+  useEffect(() => {
+    if (!map) return;
+    map.getSource<GeoJSONSource>('zones')?.setData(
+      collection(
+        state.zones.map((zone, index) => ({
+          type: 'Feature',
+          properties: { colour: ZONE_COLOURS[index % ZONE_COLOURS.length] },
+          geometry: zone.area,
+        })),
+      ),
+    );
+    const labels = state.zones.map((zone, index) => {
+      const element = document.createElement('div');
+      element.textContent = zone.name;
+      element.className = 'pointer-events-none rounded bg-white/80 px-1.5 text-xs font-semibold';
+      element.style.color = ZONE_COLOURS[index % ZONE_COLOURS.length]!;
+      const corners = zone.area.coordinates[0]!;
+      const west = Math.min(...corners.map((corner) => corner[0]));
+      const north = Math.max(...corners.map((corner) => corner[1]));
+      return new maplibregl.Marker({ element, anchor: 'top-left', offset: [4, 4] }).setLngLat([west, north]).addTo(map);
+    });
+    return () => labels.forEach((label) => label.remove());
+  }, [map, state.zones]);
+
+  useEffect(() => {
+    const order = state.orders.find((candidate: OrderView) => isActive(candidate) && candidate.driverId === selectedId);
+    map?.getSource<GeoJSONSource>('route')?.setData(line(track?.route ?? []));
+    map?.getSource<GeoJSONSource>('trail')?.setData(line(track?.trail ?? []));
+    map?.getSource<GeoJSONSource>('stops')?.setData(
+      collection(
+        order
+          ? [[order.pickup, STOP_COLOURS.pickup] as const, [order.dropoff, STOP_COLOURS.dropoff] as const].map(([coordinates, colour]) => ({
+              type: 'Feature',
+              properties: { colour },
+              geometry: { type: 'Point', coordinates },
+            }))
+          : [],
+      ),
+    );
+  }, [map, track, selectedId, state.orders]);
+
+  return <div ref={container} className="h-full w-full" aria-label="Live map of all drivers" />;
+}

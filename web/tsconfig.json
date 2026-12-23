@@ -12,6 +12,7 @@
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "incremental": true,
     "skipLibCheck": true,
     "esModuleInterop": true,

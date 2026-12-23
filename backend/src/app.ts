@@ -1,16 +1,27 @@
+import { timingSafeEqual } from 'node:crypto';
+import websocket from '@fastify/websocket';
+import { DRIVER_CLOSED } from '@fleet/shared';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { assignOrder } from './assign.ts';
-import { currentDispatcher, registerAuth, requireDispatcher } from './auth.ts';
+import { currentDispatcher, findDispatcher, registerAuth, requireDispatcher, SESSION_COOKIE } from './auth.ts';
 import type { Pool } from './db.ts';
+import { DispatcherHub } from './dispatcher-hub.ts';
+import { listDrivers } from './driver-control.ts';
 import { AppError } from './errors.ts';
+import { readSnapshot, readTrack } from './queries.ts';
+import { Simulation } from './simulation.ts';
 
 const id = z.number().int().positive().max(2_147_483_647);
 const idInUrl = z.object({ id: z.coerce.number().pipe(id) });
 
-export async function buildApp(options: { pool: Pool; cookieSecure: boolean; logger?: boolean }): Promise<FastifyInstance> {
+export type AppOptions = { pool: Pool; osrmUrl: string; simulatorKey: string; cookieSecure: boolean; logger?: boolean };
+
+export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const { pool } = options;
-  const app = Fastify({ logger: options.logger ?? false });
+  const app = Fastify({ logger: options.logger ? { level: 'warn' } : false });
+  const hub = new DispatcherHub(pool);
+  const simulation = new Simulation(pool, hub, options.osrmUrl);
 
   app.setErrorHandler((error: Error & { statusCode?: number }, request, reply) => {
     if (error instanceof AppError) {
@@ -26,50 +37,73 @@ export async function buildApp(options: { pool: Pool; cookieSecure: boolean; log
     return reply.status(500).send({ code: 'SERVER_ERROR', message: 'Something went wrong' });
   });
 
+  // Live connections never end by themselves, so they are cut before the server waits for requests to finish
+  app.addHook('preClose', async () => {
+    hub.close();
+    simulation.close();
+  });
+  await app.register(websocket, { options: { maxPayload: 32 * 1024 * 1024 } });
+
   app.get('/health', async () => {
     await pool.query('SELECT 1');
     return { ok: true };
   });
 
+  const expectedKey = Buffer.from(`Bearer ${options.simulatorKey}`);
+  const requireSimulatorKey = async (request: { headers: { authorization?: string } }) => {
+    const given = Buffer.from(request.headers.authorization ?? '');
+    if (given.length !== expectedKey.length || !timingSafeEqual(given, expectedKey)) {
+      throw new AppError(401, 'WRONG_KEY', 'A valid simulator key is required');
+    }
+  };
+  app.get('/simulator', { websocket: true, onRequest: requireSimulatorKey }, (socket) => simulation.connect(socket));
+
   await registerAuth(app, pool, options.cookieSecure);
+
+  // The driver app has no login: anyone may be any simulated driver
+  app.get('/api/driver-app/drivers', async () => listDrivers(pool));
+
+  // ?run= and ?epoch= identify the earlier takeover when an app reconnects
+  app.get('/api/driver-app/drivers/:id/live', { websocket: true }, (socket, request) => {
+    const driver = idInUrl.safeParse(request.params);
+    const previous = z.object({ run: z.coerce.number().pipe(id), epoch: z.coerce.number().pipe(id) }).safeParse(request.query);
+    if (!driver.success) return socket.close(DRIVER_CLOSED.unavailable, 'This driver does not exist');
+    simulation.connectDriverApp(
+      socket,
+      driver.data.id,
+      previous.success ? { runId: previous.data.run, epoch: previous.data.epoch } : null,
+    );
+  });
 
   await app.register(async (dispatch) => {
     requireDispatcher(dispatch, pool);
 
     dispatch.get('/api/auth/me', async (request) => currentDispatcher(request));
 
-    dispatch.get('/api/orders', async () => {
-      const { rows } = await pool.query(
-        `SELECT o.id, o.code, o.pickup_name AS "pickupName", o.dropoff_name AS "dropoffName",
-                z.name AS "zoneName", o.deadline, o.status,
-                a.status AS "assignmentStatus", d.name AS "driverName"
-         FROM orders o
-         JOIN runs r ON r.id = o.run_id AND r.status = 'active'
-         LEFT JOIN zones z ON z.id = o.zone_id
-         LEFT JOIN assignments a ON a.order_id = o.id AND a.status IN ('offered', 'accepted', 'completed')
-         LEFT JOIN drivers d ON d.id = a.driver_id
-         ORDER BY o.deadline, o.id`,
-      );
-      return rows;
-    });
+    dispatch.get('/api/snapshot', async () => readSnapshot(pool));
 
-    dispatch.get('/api/drivers', async () => {
-      const { rows } = await pool.query(
-        `SELECT d.id, d.name, d.vehicle, a.id IS NOT NULL AS busy
-         FROM drivers d
-         JOIN driver_state s ON s.driver_id = d.id
-         JOIN runs r ON r.id = s.run_id AND r.status = 'active'
-         LEFT JOIN assignments a ON a.driver_id = d.id AND a.run_id = r.id AND a.status IN ('offered', 'accepted')
-         ORDER BY d.id`,
-      );
-      return rows;
+    dispatch.get('/api/drivers/:id/track', async (request) => {
+      const track = await readTrack(pool, idInUrl.parse(request.params).id);
+      if (!track) throw new AppError(404, 'DRIVER_NOT_FOUND', 'This driver is not on this shift');
+      return track;
     });
 
     dispatch.post('/api/orders/:id/assign', async (request, reply) => {
       const { id: orderId } = idInUrl.parse(request.params);
       const { driverId } = z.object({ driverId: id }).parse(request.body);
       const dispatcherId = currentDispatcher(request).id;
-      return reply.status(201).send(await assignOrder(pool, { orderId, driverId, dispatcherId }));
+      const offer = await assignOrder(pool, { orderId, driverId, source: 'manual', dispatcherId });
+      simulation.offer(offer);
+      hub.eventsChanged();
+      return reply.status(201).send(offer);
+    });
+
+    // ?after= is the last event number the browser has seen
+    dispatch.get('/api/live', { websocket: true }, (socket, request) => {
+      const query = z.object({ after: z.coerce.number().int().nonnegative() }).safeParse(request.query);
+      if (!query.success) return socket.close(1008, 'The "after" event number is missing');
+      const token = request.cookies[SESSION_COOKIE];
+      hub.add(socket, query.data.after, async () => (await findDispatcher(pool, token)) !== null);
     });
   });
 

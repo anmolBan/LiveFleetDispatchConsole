@@ -1,0 +1,171 @@
+import type { LonLat } from './geo.ts';
+import type { Leg } from './routing.ts';
+
+// Times on the simulated clock are milliseconds since 1970. sentAt is the real clock.
+
+export type Policy = 'manual' | 'nearest' | 'score' | 'ai';
+
+// ---------- Simulator <-> backend ----------
+
+export type Fix = {
+  driverId: number;
+  at: number;
+  position: LonLat;
+  accuracyM: number;
+  heading: number;
+  speedMps: number;
+  odometerM: number;
+};
+
+export type DriverAction = { actionId: string; driverId: number; at: number; position: LonLat } & (
+  | { type: 'accept' | 'reject'; assignmentId: number }
+  | { type: 'picked_up' | 'delivered'; orderId: number }
+);
+
+/** Where to drive next. The first leg ends at the next stop, and the last one at the drop-off. */
+export type Job = { orderId: number; nextStop: 'pickup' | 'dropoff'; legs: Leg[] };
+
+export type ActionResult = { actionId: string; driverId: number } & (
+  | { ok: true; job: Job | null }
+  | { ok: false; code: string; retry: boolean }
+);
+
+export type NewOrder = {
+  code: string;
+  pickup: LonLat;
+  pickupName: string;
+  dropoff: LonLat;
+  dropoffName: string;
+  deadline: number;
+};
+
+export type NewDriver = { id: number; name: string; vehicle: 'bike' | 'scooter' | 'van'; position: LonLat };
+
+export type StartMessage = {
+  type: 'start';
+  scenario: string;
+  policy: Policy;
+  seed: number;
+  speed: number;
+  now: number;
+  drivers: NewDriver[];
+};
+
+/** Everything that happened in one simulated second. */
+export type TickMessage = {
+  type: 'tick';
+  tick: number;
+  now: number;
+  sentAt: number;
+  fixes: Fix[];
+  actions: DriverAction[];
+  routes: { driverId: number; points: LonLat[] }[];
+  orders: NewOrder[];
+};
+
+export type FromSimulator = StartMessage | TickMessage | { type: 'finish' };
+
+export type Offer = { assignmentId: number; orderId: number; driverId: number; expiresAt: number };
+
+export type RunSummary = { orders: number; delivered: number; onTime: number; distanceKm: number };
+
+export type ToSimulator =
+  | { type: 'started'; runId: number }
+  | { type: 'offer'; offer: Offer }
+  /** A person drives now. The simulator must leave this driver alone until it is released. */
+  | { type: 'taken_over'; driverId: number }
+  | { type: 'released'; driverId: number; position: LonLat; odometerM: number; job: Job | null }
+  | { type: 'ack'; tick: number; results: ActionResult[] }
+  | { type: 'finished'; summary: RunSummary }
+  | { type: 'error'; message: string };
+
+// ---------- Backend <-> driver app ----------
+
+/** What a driver has been asked to do. The offer is null once accepted. */
+export type Work = { order: OrderView; offer: { assignmentId: number; expiresAt: number } | null };
+
+/** Things that happened since the last update, oldest first. Sending one twice is harmless. */
+export type DriverUpdate = { type: 'update'; fixes: Fix[]; actions: DriverAction[] };
+
+export type FromDriver = DriverUpdate | { type: 'release' };
+
+/** Proves which takeover a reconnecting app belongs to. */
+export type Control = { runId: number; epoch: number };
+
+export type ToDriver =
+  | {
+      type: 'taken_over';
+      control: Control;
+      name: string;
+      vehicle: string;
+      speed: number;
+      now: number;
+      position: LonLat;
+      odometerM: number;
+      work: Work | null;
+      job: Job | null;
+    }
+  | { type: 'clock'; now: number }
+  /** Answers one update. An action without a result was not handled yet and must be sent again. */
+  | { type: 'ack'; results: ActionResult[]; work: Work | null };
+
+/** Why the backend ended a driver app's connection. */
+export const DRIVER_CLOSED = {
+  /** Another tab took over the same driver. */
+  openedElsewhere: 4000,
+  released: 4001,
+  /** No shift, a new shift, or this driver is not part of it. Trying again later can work. */
+  unavailable: 4002,
+} as const;
+
+export type DriverListItem = { id: number; name: string; vehicle: string; busy: boolean; drivenByPerson: boolean };
+
+// ---------- Backend <-> dispatcher ----------
+
+export type OrderStatus = 'created' | 'assigned' | 'picked_up' | 'delivered' | 'cancelled';
+
+export type OrderView = {
+  id: number;
+  code: string;
+  pickup: LonLat;
+  pickupName: string;
+  dropoff: LonLat;
+  dropoffName: string;
+  zoneName: string | null;
+  deadline: string;
+  eta: string | null;
+  deliveredAt: string | null;
+  status: OrderStatus;
+  assignmentStatus: 'offered' | 'accepted' | 'completed' | null;
+  driverId: number | null;
+};
+
+export type LivePosition = { id: number; at: number; position: LonLat; heading: number };
+
+export type Snapshot = {
+  run: { id: number; scenario: string; policy: Policy; speed: number; now: string; status: 'active' | 'finished' } | null;
+  lastSeq: number;
+  zones: { id: number; name: string; area: { type: 'Polygon'; coordinates: LonLat[][] } }[];
+  drivers: (LivePosition & { name: string; vehicle: string })[];
+  orders: OrderView[];
+};
+
+export type LiveEvent = {
+  type: 'event';
+  seq: number;
+  runId: number;
+  name: string;
+  occurredAt: string;
+  driverId: number | null;
+  order: OrderView | null;
+};
+
+export type ToDispatcher =
+  | LiveEvent
+  /**
+   * ageMs is the time since the simulator sent the readings. Browsers must use it instead of
+   * comparing sentAt with their own clock, because Docker's clock drifts away from the computer's.
+   */
+  | { type: 'positions'; now: number; sentAt: number; ageMs: number; drivers: LivePosition[] };
+
+export type DriverTrack = { route: LonLat[]; trail: LonLat[] };

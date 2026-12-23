@@ -33,8 +33,8 @@ test('a wrong password and an unknown username give the same answer', async () =
 test('dispatcher routes are closed without a valid login', async () => {
   for (const cookie of ['', 'fleet_session=made-up']) {
     expect((await me(cookie)).status).toBe(401);
-    expect((await fetch(`${server.url}/api/orders`, { headers: { cookie } })).status).toBe(401);
-    expect((await fetch(`${server.url}/api/drivers`, { headers: { cookie } })).status).toBe(401);
+    expect((await fetch(`${server.url}/api/snapshot`, { headers: { cookie } })).status).toBe(401);
+    expect((await fetch(`${server.url}/api/drivers/1/track`, { headers: { cookie } })).status).toBe(401);
     expect((await post(`${server.url}/api/orders/1/assign`, { driverId: 1 }, cookie)).status).toBe(401);
   }
 });

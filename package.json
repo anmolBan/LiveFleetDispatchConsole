@@ -3,9 +3,9 @@
   "private": true,
   "type": "module",
   "engines": { "node": ">=24" },
-  "workspaces": ["backend", "web"],
+  "workspaces": ["shared", "backend", "simulator", "web"],
   "scripts": {
-    "test": "npm test --workspace backend",
+    "test": "npm test --workspace backend --workspace simulator",
     "typecheck": "npm run typecheck --workspaces"
   }
 }
