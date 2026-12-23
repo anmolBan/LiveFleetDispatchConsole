@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { distanceM, type LonLat, type NewDriver, type NewOrder } from '@fleet/shared';
+import { PLACES, placeName, type LonLat, type NewDriver, type NewOrder } from '@fleet/shared';
 import { z } from 'zod';
 import { between, createRandom, pick, type Random } from './random.ts';
 
@@ -39,20 +39,6 @@ const scenarioSchema = z.strictObject({
 
 export type Scenario = z.infer<typeof scenarioSchema>;
 
-const PLACES: { name: string; at: LonLat }[] = [
-  { name: 'MG Road', at: [77.6063, 12.9756] },
-  { name: 'Indiranagar', at: [77.6408, 12.9784] },
-  { name: 'Koramangala', at: [77.6245, 12.9352] },
-  { name: 'Malleshwaram', at: [77.5713, 13.0031] },
-  { name: 'Jayanagar', at: [77.5838, 12.9299] },
-  { name: 'Rajajinagar', at: [77.5547, 12.9882] },
-  { name: 'Hebbal', at: [77.597, 13.0354] },
-  { name: 'Majestic', at: [77.5713, 12.9767] },
-  { name: 'HSR Layout', at: [77.6387, 12.9116] },
-  { name: 'Basavanagudi', at: [77.5738, 12.9421] },
-  { name: 'Shivajinagar', at: [77.6033, 12.9857] },
-  { name: 'Domlur', at: [77.6387, 12.961] },
-];
 const AREA = { west: 77.53, east: 77.67, south: 12.91, north: 13.03 };
 const FIRST_NAMES = ['Aarav', 'Diya', 'Kabir', 'Meera', 'Rohan', 'Isha', 'Vikram', 'Neha', 'Arjun', 'Priya'];
 const LAST_NAMES = ['Rao', 'Shetty', 'Gowda', 'Iyer', 'Khan'];
@@ -92,7 +78,6 @@ export function createOrders(scenario: Scenario): { second: number; order: NewOr
     .map((second, index) => {
       const pickup = pick(random, PLACES);
       const dropoff = randomPoint(random);
-      const nearest = PLACES.reduce((a, b) => (distanceM(a.at, dropoff) <= distanceM(b.at, dropoff) ? a : b));
       return {
         second,
         order: {
@@ -100,7 +85,7 @@ export function createOrders(scenario: Scenario): { second: number; order: NewOr
           pickup: pickup.at,
           pickupName: pickup.name,
           dropoff,
-          dropoffName: `Near ${nearest.name}`,
+          dropoffName: placeName(dropoff),
           deadline: start + Math.round(second + between(random, deadlineMinutes) * 60) * 1000,
         },
       };

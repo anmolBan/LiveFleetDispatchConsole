@@ -54,6 +54,22 @@
 - All readings of one second travel in one message, so this does not test thousands of separate phone connections.
 - If the backend restarts, the simulator starts a new shift instead of resuming.
 
+## Zone totals are counted by PostGIS
+- **Options:** count in the browser from the live positions, or ask the database.
+- **Chosen:** one database query, repeated every 2 seconds and after each order change.
+- **Why:** every dispatcher sees the same numbers, and the AI copilot can use the same query later.
+- **Trade-off:** a driver who crosses a border is counted in the new zone up to 2 seconds late.
+- Drivers count where they are now. Orders count where they are delivered.
+- A driver without an order and without signal for a minute is not counted as free. Automatic assignment uses the same rule.
+
+## Orders created by hand are assigned by hand
+- **Chosen:** automatic assignment skips them, so the dispatcher who created one can choose the driver.
+- **Trade-off:** nobody gets the order if the dispatcher forgets it. It stays among the first in the list until then.
+
+## PostgreSQL's JIT is off
+- The planner thinks geometry functions are expensive, so it compiled small queries before running them.
+- **Measured:** the zone query took 459 ms with JIT and 2 ms without.
+
 ## 30 seconds to accept
 - A person gets 30 real seconds. A simulated driver gets 30 simulated seconds, so results are the same at any speed.
 - If someone takes over a driver while an offer is open, they get the full 30 seconds once. Reopening the page adds nothing.

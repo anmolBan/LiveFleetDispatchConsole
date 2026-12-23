@@ -1,6 +1,6 @@
 import {
   DRIVER_CLOSED, type ActionResult, type Control, type DriverAction, type DriverUpdate, type Fix, type FromSimulator, type LivePosition,
-  type NewOrder, type Offer, type RunSummary, type StartMessage, type TickMessage, type ToDriver, type ToSimulator,
+  type Offer, type RunSummary, type StartMessage, type TickMessage, type ToDriver, type ToSimulator,
 } from '@fleet/shared';
 import type { WebSocket } from 'ws';
 import { assignNearest } from './auto-dispatch.ts';
@@ -13,6 +13,7 @@ import { appendEvent } from './events.ts';
 import { GpsFilter } from './gps-filter.ts';
 import { saveFixes } from './location-history.ts';
 import { fromDriver, fromSimulator } from './messages.ts';
+import { insertOrder } from './orders.ts';
 
 type Run = {
   id: number;
@@ -257,7 +258,7 @@ export class Simulation {
     if (routes.length || message.orders.length) {
       await transaction(this.pool, async (tx) => {
         for (const { driverId, points } of routes) await saveRoute(tx, driverId, [{ points }]);
-        for (const order of message.orders) await this.createOrder(tx, run.id, order, now);
+        for (const order of message.orders) await insertOrder(tx, run.id, order, now);
       });
     }
 
@@ -289,18 +290,6 @@ export class Simulation {
       if (!(error instanceof AppError)) throw error;
       return { actionId, driverId, ok: false, code: error.code, retry: error.status >= 500 };
     }
-  }
-
-  private async createOrder(tx: Parameters<typeof appendEvent>[0], runId: number, order: NewOrder, now: Date): Promise<void> {
-    const { rows } = await tx.query<{ id: number }>(
-      `INSERT INTO orders (run_id, code, pickup, pickup_name, dropoff, dropoff_name, zone_id, deadline, created_at)
-       SELECT $1, $2, ST_Point($3, $4, 4326)::geography, $5, d.point, $8,
-              (SELECT z.id FROM zones z WHERE ST_Covers(z.area, d.point) ORDER BY z.id LIMIT 1), $9, $10
-       FROM (SELECT ST_Point($6, $7, 4326)::geography AS point) d
-       RETURNING id`,
-      [runId, order.code, ...order.pickup, order.pickupName, ...order.dropoff, order.dropoffName, new Date(order.deadline), now],
-    );
-    await appendEvent(tx, { runId, name: 'order_created', orderId: rows[0]!.id, occurredAt: now });
   }
 
   /** Takes back offers that nobody answered in time. Returns whether there were any. */

@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { isActive } from '@/lib/format';
 import { GlidingPoint } from '@/lib/glide';
 import type { LiveFeed, LiveState } from '@/lib/live-feed';
+import type { Draft } from './order-form';
 import { collection, line, loadStyle, STOP_COLOURS, stopsLayer } from '@/lib/map';
 
 const CENTRE: LonLat = [77.6, 12.97];
@@ -22,6 +23,12 @@ type Props = {
   selectedId: number | null;
   track: DriverTrack | null;
   onSelect: (driverId: number | null) => void;
+  /** Only these drivers are drawn in full colour. Null means all. */
+  highlighted: Set<number> | null;
+  /** The stops of an order that is being created. */
+  draft: Draft | null;
+  /** When set, a click chooses a point instead of a driver. */
+  onPickPoint: ((point: LonLat) => void) | null;
 };
 
 function addLayers(map: maplibregl.Map): void {
@@ -36,6 +43,8 @@ function addLayers(map: maplibregl.Map): void {
     paint: {
       'circle-radius': ['case', ['get', 'selected'], 10, 6.5],
       'circle-color': ['get', 'colour'],
+      'circle-opacity': ['get', 'opacity'],
+      'circle-stroke-opacity': ['get', 'opacity'],
       'circle-stroke-width': ['case', ['get', 'selected'], 3, 1.5],
       'circle-stroke-color': ['case', ['get', 'selected'], '#0f172a', '#ffffff'],
     },
@@ -44,21 +53,25 @@ function addLayers(map: maplibregl.Map): void {
 
 const ZONE_COLOURS = ['#0369a1', '#b45309', '#be185d', '#4d7c0f', '#6d28d9'];
 
-export default function LiveMap({ feed, state, selectedId, track, onSelect }: Props) {
+export default function LiveMap({ feed, state, selectedId, track, onSelect, highlighted, draft, onPickPoint }: Props) {
   const container = useRef<HTMLDivElement>(null);
   const [map, setMap] = useState<maplibregl.Map | null>(null);
   const markers = useRef(new Map<number, Marker>());
-  const select = useRef(onSelect);
-  const appearance = useRef({ selectedId, status: new Map<number, 'offered' | 'busy'>() });
+  const click = useRef({ onSelect, onPickPoint });
+  const appearance = useRef({ selectedId, highlighted, status: new Map<number, 'offered' | 'busy'>() });
 
   useEffect(() => {
-    select.current = onSelect;
+    click.current = { onSelect, onPickPoint };
     const status = new Map<number, 'offered' | 'busy'>();
     for (const order of state.orders) {
       if (order.driverId !== null && isActive(order)) status.set(order.driverId, order.assignmentStatus === 'offered' ? 'offered' : 'busy');
     }
-    appearance.current = { selectedId, status };
-  }, [onSelect, selectedId, state.orders]);
+    appearance.current = { selectedId, highlighted, status };
+  }, [onSelect, onPickPoint, selectedId, highlighted, state.orders]);
+
+  useEffect(() => {
+    if (map) map.getCanvas().style.cursor = onPickPoint ? 'crosshair' : '';
+  }, [map, onPickPoint]);
 
   // Create the map once
   useEffect(() => {
@@ -74,10 +87,12 @@ export default function LiveMap({ feed, state, selectedId, track, onSelect }: Pr
         setMap(view);
       });
       view.on('click', (event) => {
+        const { onSelect: select, onPickPoint: pick } = click.current;
+        if (pick) return pick([event.lngLat.lng, event.lngLat.lat]);
         if (!view.getLayer('drivers')) return;
         const { x, y } = event.point;
         const [hit] = view.queryRenderedFeatures([[x - 8, y - 8], [x + 8, y + 8]], { layers: ['drivers'] });
-        select.current(hit ? Number(hit.properties.id) : null);
+        select(hit ? Number(hit.properties.id) : null);
       });
     });
     return () => {
@@ -109,14 +124,14 @@ export default function LiveMap({ feed, state, selectedId, track, onSelect }: Pr
     });
 
     let frame = requestAnimationFrame(function draw(time) {
-      const { selectedId: selected, status } = appearance.current;
+      const { selectedId: selected, highlighted: full, status } = appearance.current;
       map.getSource<GeoJSONSource>('drivers')?.setData(
         collection(
           [...markers.current].map(([id, marker]) => {
             const hasSignal = clock - marker.seenAt < NO_SIGNAL_AFTER_MS;
             return {
               type: 'Feature',
-              properties: { id, selected: id === selected, colour: DRIVER_COLOURS[hasSignal ? (status.get(id) ?? 'free') : 'noSignal'] },
+              properties: { id, selected: id === selected, opacity: !full || full.has(id) || id === selected ? 1 : 0.2, colour: DRIVER_COLOURS[hasSignal ? (status.get(id) ?? 'free') : 'noSignal'] },
               geometry: { type: 'Point', coordinates: marker.point.at(time) },
             };
           }),
@@ -158,18 +173,17 @@ export default function LiveMap({ feed, state, selectedId, track, onSelect }: Pr
     const order = state.orders.find((candidate: OrderView) => isActive(candidate) && candidate.driverId === selectedId);
     map?.getSource<GeoJSONSource>('route')?.setData(line(track?.route ?? []));
     map?.getSource<GeoJSONSource>('trail')?.setData(line(track?.trail ?? []));
+    const shown = draft ?? order;
     map?.getSource<GeoJSONSource>('stops')?.setData(
       collection(
-        order
-          ? [[order.pickup, STOP_COLOURS.pickup] as const, [order.dropoff, STOP_COLOURS.dropoff] as const].map(([coordinates, colour]) => ({
-              type: 'Feature',
-              properties: { colour },
-              geometry: { type: 'Point', coordinates },
-            }))
-          : [],
+        (['pickup', 'dropoff'] as const).flatMap((stop) =>
+          shown?.[stop]
+            ? [{ type: 'Feature', properties: { colour: STOP_COLOURS[stop] }, geometry: { type: 'Point', coordinates: shown[stop] } }]
+            : [],
+        ),
       ),
     );
-  }, [map, track, selectedId, state.orders]);
+  }, [map, track, selectedId, state.orders, draft]);
 
   return <div ref={container} className="h-full w-full" aria-label="Live map of all drivers" />;
 }

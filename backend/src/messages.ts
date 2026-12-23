@@ -1,4 +1,4 @@
-import type { FromDriver, FromSimulator } from '@fleet/shared';
+import type { FromDriver, FromSimulator, OrderRequest } from '@fleet/shared';
 import { z } from 'zod';
 
 const id = z.int().positive();
@@ -56,3 +56,5 @@ export const fromDriver: z.ZodType<FromDriver> = z.discriminatedUnion('type', [
   z.object({ type: z.literal('update'), fixes: z.array(fix), actions: z.array(driverAction) }),
   z.object({ type: z.literal('release') }),
 ]);
+
+export const orderRequest: z.ZodType<OrderRequest> = z.object({ pickup: lonLat, dropoff: lonLat, minutes: z.int().min(5).max(480) });

@@ -9,7 +9,9 @@ import type { Pool } from './db.ts';
 import { DispatcherHub } from './dispatcher-hub.ts';
 import { listDrivers } from './driver-control.ts';
 import { AppError } from './errors.ts';
-import { readSnapshot, readTrack } from './queries.ts';
+import { orderRequest } from './messages.ts';
+import { createOrder } from './orders.ts';
+import { readSnapshot, readTrack, readZoneTotals } from './queries.ts';
 import { Simulation } from './simulation.ts';
 
 const id = z.number().int().positive().max(2_147_483_647);
@@ -82,10 +84,18 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
     dispatch.get('/api/snapshot', async () => readSnapshot(pool));
 
+    dispatch.get('/api/zones/totals', async () => readZoneTotals(pool));
+
     dispatch.get('/api/drivers/:id/track', async (request) => {
       const track = await readTrack(pool, idInUrl.parse(request.params).id);
       if (!track) throw new AppError(404, 'DRIVER_NOT_FOUND', 'This driver is not on this shift');
       return track;
+    });
+
+    dispatch.post('/api/orders', async (request, reply) => {
+      const order = await createOrder(pool, orderRequest.parse(request.body), currentDispatcher(request).id);
+      hub.eventsChanged();
+      return reply.status(201).send(order);
     });
 
     dispatch.post('/api/orders/:id/assign', async (request, reply) => {

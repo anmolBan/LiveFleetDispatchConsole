@@ -7,7 +7,9 @@ export type Pool = pg.Pool;
 export type Queryable = pg.Pool | pg.PoolClient;
 
 export function createPool(connectionString: string, max = 20): Pool {
-  const pool = new pg.Pool({ connectionString, max });
+  // PostGIS functions look so expensive to the planner that it compiles tiny queries first (JIT),
+  // which took 440 ms for a query that runs in 2 ms.
+  const pool = new pg.Pool({ connectionString, max, options: '-c jit=off' });
   // Without a listener, a dropped idle connection would crash the process.
   pool.on('error', (error) => console.error('Idle database connection failed:', error.message));
   return pool;

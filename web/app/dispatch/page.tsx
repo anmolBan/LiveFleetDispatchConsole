@@ -1,14 +1,17 @@
 'use client';
 
-import type { DriverTrack } from '@fleet/shared';
+import type { DriverTrack, LonLat, OrderView } from '@fleet/shared';
 import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, ApiError, errorMessage, type Dispatcher } from '@/lib/api';
 import { formatTime, isActive, statusText } from '@/lib/format';
 import { LiveFeed, type LiveState } from '@/lib/live-feed';
+import { useZoneTotals } from '@/lib/use-zone-totals';
+import { OrderForm, type Draft, type Stop } from './order-form';
 import { OrderList } from './order-list';
 import { RunStatus } from './run-status';
+import { ZoneTable } from './zone-table';
 
 const TRACK_EVERY_MS = 3000;
 
@@ -17,6 +20,8 @@ const LiveMap = dynamic(() => import('./live-map'), {
   ssr: false,
   loading: () => <p className="p-6 text-slate-600">Loading map…</p>,
 });
+
+const NO_STOPS: Draft = { pickup: null, dropoff: null };
 
 const LEGEND = [
   ['bg-green-700', 'Free'],
@@ -32,6 +37,10 @@ export default function DispatchPage() {
   const [state, setState] = useState<LiveState | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [track, setTrack] = useState<{ driverId: number; data: DriverTrack } | null>(null);
+  const [zoneName, setZoneName] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [picking, setPicking] = useState<Stop | null>(null);
+  const [createdCode, setCreatedCode] = useState<string | null>(null);
   const [error, setError] = useState('');
 
   const handleError = useCallback(
@@ -66,9 +75,29 @@ export default function DispatchPage() {
     };
   }, [selectedId, runId]);
 
+  const totals = useZoneTotals(state?.orders);
+  const highlighted = useMemo(() => {
+    const zone = totals.find(({ name }) => name === zoneName);
+    return zone ? new Set(zone.drivers.map(({ id }) => id)) : null;
+  }, [totals, zoneName]);
+
+  const setStop = useCallback((stop: Stop, point: LonLat) => {
+    setDraft((current) => ({ ...(current ?? NO_STOPS), [stop]: point }));
+    setPicking(null);
+  }, []);
+  const pickPoint = useMemo(() => (picking ? (point: LonLat) => setStop(picking, point) : null), [picking, setStop]);
+  const closeForm = () => {
+    setDraft(null);
+    setPicking(null);
+  };
+
   const orders = state?.orders;
   const drivers = state?.drivers;
-  const open = useMemo(() => orders?.filter((o) => o.status === 'created' || isActive(o)) ?? [], [orders]);
+  // The order just created by hand comes first, then others that need a driver, then the rest
+  const open = useMemo(() => {
+    const rank = (order: OrderView) => (order.status !== 'created' ? 2 : order.code === createdCode ? 0 : 1);
+    return (orders ?? []).filter((order) => order.status === 'created' || isActive(order)).sort((a, b) => rank(a) - rank(b));
+  }, [orders, createdCode]);
   const freeDrivers = useMemo(() => {
     const busy = new Set(open.map((order) => order.driverId));
     return drivers?.filter((driver) => !busy.has(driver.id)) ?? [];
@@ -95,6 +124,7 @@ export default function DispatchPage() {
   if (!feed || !state) return <main className="p-6 text-slate-600">{error || 'Loading…'}</main>;
 
   const selected = state.drivers.find((driver) => driver.id === selectedId);
+  const listed = zoneName ? open.filter((order) => (order.zoneName ?? 'Outside zones') === zoneName) : open;
   const selectedOrder = open.find((order) => order.driverId === selectedId);
   const delivered = state.orders.filter((order) => order.status === 'delivered').length;
 
@@ -117,7 +147,15 @@ export default function DispatchPage() {
             selectedId={selectedId}
             track={track && track.driverId === selectedId ? track.data : null}
             onSelect={setSelectedId}
+            highlighted={highlighted}
+            draft={draft}
+            onPickPoint={pickPoint}
           />
+          {picking && (
+            <p role="status" className="absolute top-3 left-1/2 -translate-x-1/2 rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white shadow">
+              Click on the map to set the {picking === 'pickup' ? 'pickup' : 'drop-off'}
+            </p>
+          )}
           <ul className="absolute bottom-8 left-2 space-y-1 rounded-md bg-white/90 px-3 py-2 text-xs shadow">
             {LEGEND.map(([colour, label]) => (
               <li key={label} className="flex items-center gap-2">
@@ -128,7 +166,21 @@ export default function DispatchPage() {
           </ul>
         </div>
 
-        <aside className="flex min-h-0 flex-1 flex-col border-l border-slate-200 bg-white md:w-80 md:flex-none">
+        <aside className="min-h-0 flex-1 overflow-y-auto border-l border-slate-200 bg-white md:w-80 md:flex-none">
+          {draft && (
+            <OrderForm
+              draft={draft}
+              picking={picking}
+              onChange={setStop}
+              onPick={setPicking}
+              onClose={closeForm}
+              onCreated={(code) => {
+                closeForm();
+                setZoneName(null);
+                setCreatedCode(code);
+              }}
+            />
+          )}
           {selected && (
             <section className="space-y-1 border-b border-slate-200 bg-slate-50 px-4 py-3 text-sm">
               <div className="flex items-baseline justify-between">
@@ -145,19 +197,37 @@ export default function DispatchPage() {
             </section>
           )}
           {error && <p role="alert" className="bg-red-50 px-4 py-2 text-sm text-red-800">{error}</p>}
-          <div className="flex items-baseline justify-between border-b border-slate-200 px-4 py-2">
-            <h2 className="font-semibold">Open orders ({open.length})</h2>
-            <p className="text-xs text-slate-600">{delivered} delivered, {freeDrivers.length} drivers free</p>
+          <ZoneTable
+            totals={totals}
+            drivers={state.drivers}
+            selected={zoneName}
+            onSelect={setZoneName}
+            onSelectDriver={setSelectedId}
+          />
+          <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-2">
+            <div>
+              <h2 className="font-semibold">{zoneName ? `Orders to ${zoneName}` : 'Open orders'} ({listed.length})</h2>
+              <p className="text-xs text-slate-600">{delivered} delivered this shift</p>
+            </div>
+            {!draft && (
+              <button
+                onClick={() => setDraft(NO_STOPS)}
+                className="rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700"
+              >
+                New order
+              </button>
+            )}
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            <OrderList
-              orders={open}
-              drivers={state.drivers}
-              freeDrivers={freeDrivers}
-              onAssign={(orderId, driverId) => void assign(orderId, driverId)}
-              onSelectDriver={setSelectedId}
-            />
-          </div>
+          {listed[0]?.status === 'created' && listed[0].code === createdCode && (
+            <p role="status" className="bg-green-50 px-4 py-2 text-sm text-green-900">{createdCode} created. Choose a driver for it.</p>
+          )}
+          <OrderList
+            orders={listed}
+            drivers={state.drivers}
+            freeDrivers={freeDrivers}
+            onAssign={(orderId, driverId) => void assign(orderId, driverId)}
+            onSelectDriver={setSelectedId}
+          />
         </aside>
       </main>
     </div>

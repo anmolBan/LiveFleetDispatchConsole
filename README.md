@@ -13,7 +13,8 @@ A real-time dispatch system: drivers stream their location, dispatchers assign o
 | Live map with routes and 30-minute trails | Done |
 | 30-second accept timer | Done |
 | Driver app: take over a driver, accept or reject, pick up, deliver | Done |
-| Creating orders in the app, zone totals | Not started |
+| Creating orders in the app | Done |
+| Drivers and orders per zone | Done |
 | AI features | Not started |
 | Dispatcher reconnects without missing events | Done |
 | Driver offline sync, scale test | Not started |
@@ -80,6 +81,16 @@ ignore offers, lose signal, or report a wrong position. To go back to the standa
 1. Run `docker compose run --rm simulator quick-check --policy manual --speed 2`.
 2. Pick a driver under a new order. It changes to "Waiting for driver", then "Driver on the way".
 3. If the driver rejects it or does not answer within 30 simulated seconds, it becomes "New" again.
+
+**Create an order**
+1. Click "New order". Choose the pickup and drop-off from the list, or choose "Choose on the map" and click a point.
+2. Set how many minutes the driver has, and create it. It appears first in the list, named MAN-001 and so on.
+3. Choose a driver for it. Automatic assignment never touches orders you create.
+
+**Zones**
+1. The table shows the free and busy drivers in each zone, and the waiting and active orders going to it.
+   Waiting turns red when a zone has more waiting orders than free drivers.
+2. Click a zone. The list shows only its orders and drivers, and other drivers fade on the map.
 
 **Drive as one of the drivers**
 1. Run `docker compose run --rm simulator quick-check --policy manual --speed 10`.

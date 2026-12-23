@@ -140,6 +140,19 @@ export type OrderView = {
   driverId: number | null;
 };
 
+/** An order created by hand. The deadline is that many simulated minutes from now. */
+export type OrderRequest = { pickup: LonLat; dropoff: LonLat; minutes: number };
+
+/** Orders count in the zone of their drop-off, drivers in the zone they are in now. */
+export type ZoneTotals = {
+  /** Null for everything outside the zones. */
+  id: number | null;
+  name: string;
+  waiting: number;
+  active: number;
+  drivers: { id: number; status: 'free' | 'busy' | 'no_signal' }[];
+};
+
 export type LivePosition = { id: number; at: number; position: LonLat; heading: number };
 
 export type Snapshot = {

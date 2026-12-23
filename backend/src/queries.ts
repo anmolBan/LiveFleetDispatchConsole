@@ -1,4 +1,4 @@
-import type { DriverTrack, LonLat, OrderView, Snapshot } from '@fleet/shared';
+import type { DriverTrack, LonLat, OrderView, Snapshot, ZoneTotals } from '@fleet/shared';
 import { transaction, type Pool } from './db.ts';
 import { lastEventNumber } from './events.ts';
 
@@ -47,4 +47,32 @@ export async function readTrack(pool: Pool, driverId: number): Promise<DriverTra
   );
   const row = rows[0];
   return row ? { route: row.route?.coordinates ?? [], trail: row.trail ?? [] } : null;
+}
+
+/** What each zone has right now. A driver without an order counts as free only if heard from in the last minute. */
+export async function readZoneTotals(pool: Pool): Promise<ZoneTotals[]> {
+  const { rows } = await pool.query<ZoneTotals>(
+    `WITH area AS (
+       SELECT id, name FROM zones UNION ALL SELECT NULL, 'Outside zones'
+     ), driver AS (
+       SELECT s.driver_id AS id,
+              (SELECT z.id FROM zones z WHERE ST_Covers(z.area, s.position) ORDER BY z.id LIMIT 1) AS zone_id,
+              CASE WHEN EXISTS (SELECT 1 FROM assignments a WHERE a.run_id = r.id AND a.driver_id = s.driver_id
+                                                              AND a.status IN ('offered', 'accepted')) THEN 'busy'
+                   WHEN s.recorded_at <= r.sim_now - interval '1 minute' THEN 'no_signal'
+                   ELSE 'free' END AS status
+       FROM driver_state s JOIN current_run r ON r.id = s.run_id
+     ), open_orders AS (
+       SELECT o.zone_id, count(*) FILTER (WHERE o.status = 'created') AS waiting,
+              count(*) FILTER (WHERE o.status IN ('assigned', 'picked_up')) AS active
+       FROM orders o JOIN current_run r ON r.id = o.run_id
+       GROUP BY o.zone_id
+     )
+     SELECT area.id, area.name, coalesce(o.waiting, 0) AS waiting, coalesce(o.active, 0) AS active,
+            (SELECT coalesce(json_agg(json_build_object('id', d.id, 'status', d.status) ORDER BY d.id), '[]')
+             FROM driver d WHERE d.zone_id IS NOT DISTINCT FROM area.id) AS drivers
+     FROM area LEFT JOIN open_orders o ON o.zone_id IS NOT DISTINCT FROM area.id
+     ORDER BY area.id NULLS LAST`,
+  );
+  return rows.filter((zone) => zone.id !== null || zone.waiting || zone.active || zone.drivers.length);
 }

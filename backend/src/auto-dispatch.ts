@@ -3,10 +3,13 @@ import { assignOrder } from './assign.ts';
 import type { Pool } from './db.ts';
 import { AppError } from './errors.ts';
 
-/** The simple rule: each waiting order, oldest first, goes to the closest free driver. */
+/**
+ * The simple rule: each waiting order, oldest first, goes to the closest free driver.
+ * Orders created by hand are left for the dispatcher to assign.
+ */
 export async function assignNearest(pool: Pool, runId: number): Promise<Offer[]> {
   const waiting = await pool.query<{ id: number }>(
-    `SELECT id FROM orders WHERE run_id = $1 AND status = 'created' ORDER BY created_at, id`,
+    `SELECT id FROM orders WHERE run_id = $1 AND status = 'created' AND created_by IS NULL ORDER BY created_at, id`,
     [runId],
   );
   const offers: Offer[] = [];
