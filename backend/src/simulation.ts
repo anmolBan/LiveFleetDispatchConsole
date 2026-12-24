@@ -1,9 +1,9 @@
 import {
-  DRIVER_CLOSED, type ActionResult, type Control, type DriverAction, type DriverUpdate, type Fix, type FromSimulator, type LivePosition,
-  type Offer, type RunSummary, type StartMessage, type TickMessage, type ToDriver, type ToSimulator,
+  DRIVER_CLOSED, type ActionResult, type Control, type DriverAction, type DriverUpdate, type Fix, type FromSimulator, type Incident,
+  type LivePosition, type Offer, type RunSummary, type StartMessage, type TickMessage, type ToDriver, type ToSimulator,
 } from '@fleet/shared';
 import type { WebSocket } from 'ws';
-import type { Ai } from './ai.ts';
+import { AiUnavailable, type Ai } from './ai.ts';
 import { assignAutomatically } from './auto-dispatch.ts';
 import { transaction, type Pool } from './db.ts';
 import type { DispatcherHub } from './dispatcher-hub.ts';
@@ -12,9 +12,16 @@ import { changeControl, readWork, stillInControl } from './driver-control.ts';
 import { AppError } from './errors.ts';
 import { appendEvent } from './events.ts';
 import { GpsFilter } from './gps-filter.ts';
+import { incidentFacts, readNote, SPEECH_HINT } from './incident-notes.ts';
+import { createIncident, driverPosition, findIncident, resolveIncident, updateDelays } from './incidents.ts';
 import { saveFixes } from './location-history.ts';
 import { fromDriver, fromSimulator } from './messages.ts';
 import { insertOrder } from './orders.ts';
+
+const UPDATE_DELAYS_EVERY_MS = 10_000; // on the simulated clock
+
+/** What a driver said or typed. The action ID makes a repeated request harmless. */
+export type DriverNote = { actionId: string } & ({ text: string } | { audio: Buffer; contentType: string });
 
 type Run = {
   id: number;
@@ -24,6 +31,8 @@ type Run = {
   now: number;
   sentAt: number;
   gps: GpsFilter;
+  hasIncidents: boolean;
+  delaysUpdatedAt: number;
   /**
    * Drivers whose simulator messages are ignored. "returning" lasts one more tick after a release,
    * because the simulator may have written that tick before it heard about the release.
@@ -119,6 +128,44 @@ export class Simulation {
     if (this.run?.notSimulated.get(offer.driverId) !== 'human') this.send({ type: 'offer', offer });
   }
 
+  /** Turns a driver's note into an incident, and changes the ETA of every order it delays. */
+  async report(driverId: number, control: Control, note: DriverNote): Promise<Incident> {
+    const { run } = this;
+    if (run?.id !== control.runId || !(await stillInControl(this.pool, driverId, control))) {
+      throw new AppError(409, 'NOT_IN_CONTROL', 'You are not driving as this driver any more');
+    }
+    const repeated = await findIncident(this.pool, note.actionId);
+    if (repeated) return repeated;
+
+    // Time and place of the report, not of the moment the AI has finished reading it
+    const at = new Date(run.now);
+    const position = await driverPosition(this.pool, run.id, driverId);
+    const transcript = 'text' in note ? note.text : await this.listen(note.audio, note.contentType);
+    const read = await readNote(this.ai, transcript);
+    if (!read) throw new AppError(422, 'NOT_UNDERSTOOD', 'No problem was understood. Please say or type what is wrong.');
+    const facts = incidentFacts(read, position);
+
+    return this.inTurn(async () => {
+      if (this.run !== run) throw new AppError(409, 'NO_SHIFT', 'That shift is over');
+      const source = 'text' in note ? 'text' : 'voice';
+      const incident = (await findIncident(this.pool, note.actionId))
+        ?? (await createIncident(this.pool, { ...facts, runId: run.id, driverId, actionId: note.actionId, source, transcript, at }));
+      await this.updateDelays(run);
+      this.hub.eventsChanged();
+      return incident;
+    });
+  }
+
+  async resolve(incidentId: number, dispatcherId: number): Promise<void> {
+    await this.inTurn(async () => {
+      const { run } = this;
+      if (!run) throw new AppError(409, 'NO_SHIFT', 'No shift is running');
+      await resolveIncident(this.pool, run.id, incidentId, new Date(run.now), dispatcherId);
+      await this.updateDelays(run);
+      this.hub.eventsChanged();
+    });
+  }
+
   close(): void {
     this.socket?.terminate();
     for (const socket of this.driverApps.values()) socket.terminate();
@@ -127,6 +174,28 @@ export class Simulation {
   /** One at a time: each simulated second or driver update is finished before the next one starts. */
   private enqueue(work: () => Promise<void>): void {
     this.queue = this.queue.then(work).catch((error) => console.error('Simulation step failed:', error));
+  }
+
+  /** Like enqueue, for a caller who waits for the result. */
+  private inTurn<T>(work: () => Promise<T>): Promise<T> {
+    return new Promise((resolve, reject) => this.enqueue(() => work().then(resolve, reject)));
+  }
+
+  private async listen(audio: Buffer, contentType: string): Promise<string> {
+    let text: string;
+    try {
+      text = await this.ai.transcribe(audio, contentType, SPEECH_HINT);
+    } catch (error) {
+      if (!(error instanceof AiUnavailable)) throw error;
+      throw new AppError(503, 'NO_SPEECH_TO_TEXT', 'Voice notes do not work right now. Please type your message.');
+    }
+    if (!text) throw new AppError(422, 'NOTHING_HEARD', 'Nothing was heard. Please try again or type your message.');
+    return text;
+  }
+
+  private async updateDelays(run: Run): Promise<void> {
+    run.delaysUpdatedAt = run.now;
+    run.hasIncidents = await updateDelays(this.pool, run.id, new Date(run.now));
   }
 
   private async takeOver(socket: WebSocket, driverId: number): Promise<void> {
@@ -169,6 +238,7 @@ export class Simulation {
       if (!result.ok && result.retry) break; // the actions after this one depend on it
       results.push(result);
     }
+    if (results.length && run.hasIncidents) await this.updateDelays(run);
     if (results.length) this.hub.eventsChanged();
     this.sendToDriver(socket, { type: 'ack', results, work: await readWork(this.pool, run.id, driverId) });
   }
@@ -244,7 +314,8 @@ export class Simulation {
     this.closeDriverApps('A new shift is starting');
     const { policy, speed, allowDriverApps, now: startsAt } = message;
     return {
-      id: runId, policy, speed, allowDriverApps, now: startsAt, sentAt: Date.now(), gps: new GpsFilter(), notSimulated: new Map(),
+      id: runId, policy, speed, allowDriverApps, now: startsAt, sentAt: Date.now(), gps: new GpsFilter(), hasIncidents: false, delaysUpdatedAt: 0,
+      notSimulated: new Map(),
     };
   }
 
@@ -273,7 +344,10 @@ export class Simulation {
     const offers = await assignAutomatically(this.pool, this.osrmUrl, this.ai, run.id, run.policy);
     for (const offer of offers) this.offer(offer);
 
-    if (actions.length || message.orders.length || expired || offers.length) this.hub.eventsChanged();
+    const checkIncidents = run.hasIncidents && (actions.length > 0 || run.now - run.delaysUpdatedAt >= UPDATE_DELAYS_EVERY_MS);
+    if (checkIncidents) await this.updateDelays(run);
+
+    if (actions.length || message.orders.length || expired || offers.length || checkIncidents) this.hub.eventsChanged();
     for (const [driverId, state] of run.notSimulated) if (state === 'returning') run.notSimulated.delete(driverId);
     for (const socket of this.driverApps.values()) this.sendToDriver(socket, { type: 'clock', now: message.now });
     return results;

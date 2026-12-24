@@ -5,10 +5,19 @@ import type { Pool } from './db.ts';
 
 /** Tried in this order. Groq counts the free limit per model, so a used-up model leaves the others available. */
 const MODELS = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
+const SPEECH_MODELS = ['whisper-large-v3-turbo', 'whisper-large-v3'];
 const TIMEOUT_MS = 6000;
+const SPEECH_TIMEOUT_MS = 15_000;
+/**
+ * For silence, Whisper invents a sentence but is unsure of it. Measured: speech is above -0.25 even in loud noise, silence and
+ * plain noise are below -0.79. Its own "no_speech_prob" does not help, because this service returns about 0 for silence too.
+ */
+const LEAST_SURE = -0.7;
 const PATIENT_TIMEOUT_MS = 30_000;
 const LONGEST_WAIT_MS = 90_000; // the limit per minute is over by then; the limit per day is not
 const PAUSE_MS = 60_000; // when a model is used up but does not say for how long
+
+type Transcription = { text: string; segments?: { avg_logprob: number }[] };
 
 export type AiRequest<T> = {
   /** Short name such as "suggest_drivers", stored with the answer. */
@@ -90,28 +99,58 @@ export class Ai {
     return true;
   }
 
+  /** Turns speech into text, in whatever language was spoken. An empty text means that nobody spoke. */
+  async transcribe(audio: Buffer, contentType: string, hint: string): Promise<string> {
+    if (!this.key) throw new AiUnavailable('No AI key is set');
+    for (const model of SPEECH_MODELS) {
+      if (this.pausedMs(model)) continue;
+      const form = new FormData();
+      form.set('model', model);
+      form.set('response_format', 'verbose_json');
+      form.set('temperature', '0');
+      form.set('prompt', hint); // helps with the spelling of local names
+      // The service recognises the format by the file name
+      form.set('file', new Blob([new Uint8Array(audio)], { type: contentType }), `note.${contentType.match(/^audio\/(?:x-)?(\w+)/)?.[1] ?? 'webm'}`);
+      try {
+        const { text, segments } = (await this.post(model, 'audio/transcriptions', form, SPEECH_TIMEOUT_MS)) as Transcription;
+        const heard = segments?.some((segment) => segment.avg_logprob > LEAST_SURE);
+        return heard ? text.trim() : '';
+      } catch (error) {
+        console.error(`Speech model ${model} failed:`, error instanceof Error ? error.message : error);
+      }
+    }
+    throw new AiUnavailable('No speech model answered');
+  }
+
   private async send(model: string, messages: object[], schema: object, timeoutMs: number): Promise<unknown> {
-    const response = await fetch(`${this.url}/chat/completions`, {
+    const body = JSON.stringify({
+      model,
+      messages,
+      temperature: 0,
+      seed: 1,
+      reasoning_effort: 'low',
+      max_completion_tokens: 2000,
+      response_format: { type: 'json_schema', json_schema: { name: 'answer', strict: true, schema } },
+    });
+    const { choices } = (await this.post(model, 'chat/completions', body, timeoutMs)) as { choices?: { message: { content: string } }[] };
+    const content = choices?.[0]?.message.content;
+    if (!content) throw new Error('empty answer');
+    return JSON.parse(content);
+  }
+
+  private async post(model: string, path: string, body: string | FormData, timeoutMs: number): Promise<unknown> {
+    const response = await fetch(`${this.url}/${path}`, {
       method: 'POST',
-      headers: { authorization: `Bearer ${this.key}`, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        messages,
-        temperature: 0,
-        seed: 1,
-        reasoning_effort: 'low',
-        max_completion_tokens: 2000,
-        response_format: { type: 'json_schema', json_schema: { name: 'answer', strict: true, schema } },
-      }),
+      headers: { authorization: `Bearer ${this.key}`, ...(typeof body === 'string' && { 'content-type': 'application/json' }) },
+      body,
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (response.status === 429) {
       const seconds = Number(response.headers.get('retry-after'));
       this.pausedUntil.set(model, performance.now() + (seconds > 0 ? seconds * 1000 : PAUSE_MS));
     }
-    const body = (await response.json()) as { error?: { message: string }; choices?: { message: { content: string } }[] };
-    const content = body.choices?.[0]?.message.content;
-    if (!response.ok || !content) throw new Error(`${response.status} ${body.error?.message ?? 'empty answer'}`);
-    return JSON.parse(content);
+    const answer = (await response.json()) as { error?: { message: string } };
+    if (!response.ok) throw new Error(`${response.status} ${answer.error?.message ?? ''}`);
+    return answer;
   }
 }

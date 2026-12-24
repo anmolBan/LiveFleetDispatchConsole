@@ -11,7 +11,10 @@ export type EventName =
   | 'offer_rejected'
   | 'offer_expired'
   | 'order_picked_up'
-  | 'order_delivered';
+  | 'order_delivered'
+  | 'eta_changed'
+  | 'incident_reported'
+  | 'incident_resolved';
 
 type NewEvent = {
   runId: number;
@@ -41,12 +44,13 @@ export async function lastEventNumber(db: Queryable): Promise<number> {
   return rows[0]!.last_seq;
 }
 
-/** Events after a number, in order. Each carries its order as it is now, not as it was then. */
+/** Events after a number, in order. Each carries its order or incident as it is now, not as it was then. */
 export async function eventsAfter(db: Queryable, seq: number): Promise<LiveEvent[]> {
   const { rows } = await db.query<LiveEvent>(
     `SELECT 'event' AS type, e.seq, e.run_id AS "runId", e.type AS name, e.occurred_at AS "occurredAt",
-            e.driver_id AS "driverId", v.view AS "order"
+            e.driver_id AS "driverId", v.view AS "order", i.view AS incident
      FROM events e LEFT JOIN order_view v ON v.id = e.order_id
+     LEFT JOIN incident_view i ON i.id = (e.payload->>'incidentId')::int
      WHERE e.seq > $1 ORDER BY e.seq`,
     [seq],
   );

@@ -8,6 +8,8 @@ import { api, ApiError, errorMessage, type Dispatcher } from '@/lib/api';
 import { formatTime, isActive, statusText } from '@/lib/format';
 import { LiveFeed, type LiveState } from '@/lib/live-feed';
 import { useZoneTotals } from '@/lib/use-zone-totals';
+import { Copilot } from './copilot';
+import { IncidentList } from './incident-list';
 import { OrderForm, type Draft, type Stop } from './order-form';
 import { OrderList } from './order-list';
 import { RunStatus } from './run-status';
@@ -112,6 +114,15 @@ export default function DispatchPage() {
     }
   }
 
+  async function resolveIncident(incidentId: number) {
+    setError('');
+    try {
+      await api(`/incidents/${incidentId}/resolve`, {});
+    } catch (failure) {
+      handleError(failure);
+    }
+  }
+
   async function logout() {
     try {
       await api('/auth/logout', {});
@@ -197,6 +208,14 @@ export default function DispatchPage() {
             </section>
           )}
           {error && <p role="alert" className="bg-red-50 px-4 py-2 text-sm text-red-800">{error}</p>}
+          <IncidentList
+            incidents={state.incidents}
+            orders={state.orders}
+            drivers={state.drivers}
+            onResolve={resolveIncident}
+            onSelectDriver={setSelectedId}
+          />
+          <Copilot onSelectDriver={setSelectedId} />
           <ZoneTable
             totals={totals}
             drivers={state.drivers}

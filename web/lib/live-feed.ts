@@ -1,4 +1,4 @@
-import type { LiveEvent, OrderView, Snapshot, ToDispatcher } from '@fleet/shared';
+import type { Incident, LiveEvent, OrderView, Snapshot, ToDispatcher } from '@fleet/shared';
 import { api, ApiError } from './api';
 
 export type Positions = Extract<ToDispatcher, { type: 'positions' }>;
@@ -8,6 +8,8 @@ export type LiveState = {
   zones: Snapshot['zones'];
   drivers: Snapshot['drivers'];
   orders: OrderView[];
+  /** Only those that are not over yet. */
+  incidents: Incident[];
   connected: boolean;
 };
 
@@ -104,8 +106,13 @@ export class LiveFeed {
       void this.load();
       return;
     }
-    const { order } = event;
-    if (!order || !this.state || event.runId !== this.state.run?.id) return;
+    const { order, incident } = event;
+    if (!this.state || event.runId !== this.state.run?.id) return;
+    if (incident) {
+      const others = this.state.incidents.filter(({ id }) => id !== incident.id);
+      this.update({ incidents: incident.status === 'active' ? [...others, incident].sort((a, b) => a.id - b.id) : others });
+    }
+    if (!order) return;
     const known = this.state.orders.some((existing) => existing.id === order.id);
     this.update({
       orders: known

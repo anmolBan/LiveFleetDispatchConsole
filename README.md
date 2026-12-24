@@ -17,7 +17,8 @@ A real-time dispatch system: drivers stream their location, dispatchers assign o
 | Drivers and orders per zone | Done |
 | AI: best three drivers for an order, with reasons | Done |
 | AI: comparison with the nearest-driver rule | Done |
-| AI: copilot, voice notes | Not started |
+| AI: copilot that answers questions from live data | Done |
+| AI: voice notes become incidents that change arrival times | Done |
 | Dispatcher reconnects without missing events | Done |
 | Driver offline sync, scale test | Not started |
 
@@ -103,6 +104,26 @@ ignore offers, lose signal, or report a wrong position. To go back to the standa
    pickup by road, time left before the deadline, and whether another order needs that driver more.
 3. The box says "Ranked by AI", or "without AI" when there is no key or the free limit is used up.
 4. Click "Assign" next to the driver you want.
+
+**Copilot**
+1. Run `docker compose run --rm simulator normal-shift --drivers 8 --speed 20`. Too few drivers, so orders become late.
+2. After about a minute, type a question at the top right, such as "Which drivers in South Zone will miss their deadline?",
+   and then "and in East Zone?".
+3. Click a driver in the answer to see them on the map. Open "Data" to see what the answer is based on.
+4. Try something it must refuse: "Is Sunil Mehta late?", "Give ORD-013 to Diya Rao" or "What is the weather?".
+5. The ready-made questions also work without an AI key.
+
+**Voice notes and incidents**
+1. Run `docker compose run --rm simulator normal-shift --drivers 14 --speed 2`. After about half a minute, click a blue driver on
+   the map and choose "Open driver app".
+2. Click "Report a problem", then "Record a voice note", and say for example:
+   "There is an accident near Koramangala, about twenty five minutes." Click "Stop and send". Hindi, Kannada and other languages work too.
+3. On the dispatcher page the incident appears at the top right with the driver's words, the delay, and every order that now arrives later.
+   The red circle on the map shows how far it reaches. Orders of other drivers whose route passes the circle are delayed as well.
+4. Click "Solved". The arrival times go back.
+5. Without a microphone or an AI key, type the message instead. Without AI, only plain English words such as "accident" or "puncture" are understood.
+
+Browsers allow the microphone only on `localhost` or over https. A phone that opens this page by IP address can type, but not record.
 
 **AI against the nearest-driver rule** (about 4 minutes)
 1. Run `docker compose run --rm simulator compare`. It plays the same 40 orders three times and prints a table.

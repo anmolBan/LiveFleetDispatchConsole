@@ -1,8 +1,7 @@
-import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import type { Fix, LonLat, NewOrder, Suggestions } from '@fleet/shared';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import type { Connection } from '../../simulator/src/connection.ts';
+import { startFakeGroq, type FakeGroq } from './fake-groq.ts';
 import { login, post, sendTick, sessionCookie, START, startServer, startShift, tester, type TestServer } from './helpers.ts';
 
 const MG_ROAD: LonLat = [77.6063, 12.9756];
@@ -10,27 +9,14 @@ const INDIRANAGAR: LonLat = [77.6408, 12.9784];
 const JAYANAGAR: LonLat = [77.5838, 12.9299];
 const TWO_HOURS = 7200;
 
-/** Stands in for Groq. Each model answers whatever the test wants. */
-type Reply = { status?: number; drivers?: { driverId: number; reason: string }[] };
-let replies: Reply[] = [];
-let asked: { model: string; facts: { freeDrivers: { driverId: number }[] } }[] = [];
-let groq: Server;
+let groq: FakeGroq;
 let server: TestServer;
 let simulator: Connection | undefined;
 let cookie: string;
 
 beforeAll(async () => {
-  groq = createServer(async (request, response) => {
-    let text = '';
-    for await (const chunk of request) text += chunk;
-    const { model, messages } = JSON.parse(text);
-    asked.push({ model, facts: JSON.parse(messages[1].content) });
-    const { status = 200, drivers } = replies.shift() ?? { status: 503 };
-    response.writeHead(status, { 'content-type': 'application/json', 'retry-after': '1' });
-    response.end(JSON.stringify(status === 200 ? { choices: [{ message: { content: JSON.stringify({ drivers }) } }] } : { error: { message: 'no' } }));
-  });
-  await new Promise<void>((done) => groq.listen(0, '127.0.0.1', done));
-  server = await startServer('suggestions', `http://127.0.0.1:${(groq.address() as AddressInfo).port}`);
+  groq = await startFakeGroq();
+  server = await startServer('suggestions', groq.url);
   cookie = sessionCookie(await login(server, tester.username, tester.password));
 });
 afterAll(async () => {
@@ -39,8 +25,8 @@ afterAll(async () => {
   groq?.close();
 });
 beforeEach(async () => {
-  replies = [];
-  asked = [];
+  groq.replies = [];
+  groq.asked = [];
   await server.pool.query('DELETE FROM ai_calls');
   simulator?.close();
   // Driver 1 waits at the pickup, 2 is 3 km east, 3 is 6 km south, 4 is close to driver 3
@@ -87,9 +73,9 @@ test('only drivers who can take the order are suggested', async () => {
   // Driver 2 becomes busy with the other order
   const { rows } = await server.pool.query(`SELECT max(id) AS id FROM orders WHERE code = 'ORD-2'`);
   await post(`${server.url}/api/orders/${rows[0].id}/assign`, { driverId: 2 }, cookie);
-  asked = [];
+  groq.asked = [];
   expect(await suggest(id)).toMatchObject({ source: 'score', drivers: [{ driverId: 3 }] });
-  expect(asked).toEqual([]); // nothing to choose from, so the AI is not asked
+  expect(groq.asked).toEqual([]); // nothing to choose from, so the AI is not asked
 });
 
 test('a driver that another order needs more is not the first choice', async () => {
@@ -113,11 +99,11 @@ test('a driver who would be late is marked', async () => {
 
 test('the AI ranks the drivers and its answer is saved', async () => {
   const id = await addOrders(2, order('ORD-1', MG_ROAD));
-  replies = [{ drivers: [
+  groq.replies = [{ answer: { drivers: [
     { driverId: 2, reason: 'Close enough and keeps others free.' },
     { driverId: 1, reason: 'Is 999 min away.' }, // an invented number
     { driverId: 3, reason: 'Slower than driver 1.' }, // dispatchers see names, not IDs
-  ] }];
+  ] } }];
   const first = await suggest(id);
   expect(first).toMatchObject({
     source: 'ai',
@@ -125,25 +111,25 @@ test('the AI ranks the drivers and its answer is saved', async () => {
   });
   expect(first.drivers[1]!.reasons).toHaveLength(2); // our own facts stay
   expect(await suggest(id)).toEqual(first);
-  expect(asked).toHaveLength(1);
+  expect(groq.asked).toHaveLength(1);
 });
 
 test('answers that cannot be true and used-up models are skipped', async () => {
   const id = await addOrders(2, order('ORD-1', MG_ROAD));
   const good = [1, 2, 3].map((driverId) => ({ driverId, reason: 'Fine.' }));
-  replies = [
-    { drivers: [{ driverId: 1, reason: '' }, { driverId: 2, reason: '' }, { driverId: 77, reason: 'Does not exist' }] },
+  groq.replies = [
+    { answer: { drivers: [{ driverId: 1, reason: '' }, { driverId: 2, reason: '' }, { driverId: 77, reason: 'Does not exist' }] } },
     { status: 429 },
-    { drivers: good },
+    { answer: { drivers: good } },
   ];
   expect(await suggest(id)).toMatchObject({ source: 'ai', drivers: [{ driverId: 1 }, { driverId: 2 }, { driverId: 3 }] });
-  expect(new Set(asked.map(({ model }) => model)).size).toBe(3);
+  expect(new Set(groq.asked.map(({ model }) => model)).size).toBe(3);
 
   // The used-up model is left alone, and when nothing answers the formula takes over
   await server.pool.query('DELETE FROM ai_calls');
-  replies = [];
+  groq.replies = [];
   expect((await suggest(id)).source).toBe('score');
-  expect(asked).toHaveLength(5);
+  expect(groq.asked).toHaveLength(5);
 });
 
 test('suggestions need a login and a waiting order', async () => {
@@ -171,18 +157,18 @@ test('each automatic policy assigns in its own way', async () => {
     return messages.flatMap((message) => (message.type === 'offer' ? [message.offer.driverId] : []));
   };
   expect(await offered('nearest')).toEqual([1, 2]);
-  expect(asked).toHaveLength(0);
+  expect(groq.asked).toHaveLength(0);
   expect(await offered('score')).toEqual([1, 2]);
-  expect(asked).toHaveLength(0);
+  expect(groq.asked).toHaveLength(0);
 
   // The limit per minute is used up at first. The clock waits, and the same model is asked again.
-  replies = [
+  groq.replies = [
     { status: 429 },
-    { drivers: [3, 1, 2].map((driverId) => ({ driverId, reason: 'Fine.' })) },
-    { drivers: [2, 1].map((driverId) => ({ driverId, reason: 'Fine.' })) },
+    { answer: { drivers: [3, 1, 2].map((driverId) => ({ driverId, reason: 'Fine.' })) } },
+    { answer: { drivers: [2, 1].map((driverId) => ({ driverId, reason: 'Fine.' })) } },
   ];
   expect(await offered('ai')).toEqual([3, 2]);
-  expect(new Set(asked.map(({ model }) => model)).size).toBe(1);
+  expect(new Set(groq.asked.map(({ model }) => model)).size).toBe(1);
 
   simulator!.send({ type: 'finish' });
   expect(await simulator!.receive()).toMatchObject({ summary: { orders: 2, delivered: 0, onTime: 0, choices: { ai: 2, formula: 0, noChoice: 0 } } });

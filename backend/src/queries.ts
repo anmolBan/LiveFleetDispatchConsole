@@ -1,4 +1,4 @@
-import type { DriverTrack, LonLat, OrderView, Snapshot, ZoneTotals } from '@fleet/shared';
+import type { DriverTrack, Incident, LonLat, OrderView, Snapshot, ZoneTotals } from '@fleet/shared';
 import { transaction, type Pool } from './db.ts';
 import { lastEventNumber } from './events.ts';
 
@@ -22,12 +22,16 @@ export async function readSnapshot(pool: Pool): Promise<Snapshot> {
     const orders = await tx.query<{ view: OrderView }>(
       'SELECT v.view FROM order_view v JOIN current_run r ON r.id = v.run_id ORDER BY v.created_at, v.id',
     );
+    const incidents = await tx.query<{ view: Incident }>(
+      `SELECT i.view FROM incident_view i JOIN current_run r ON r.id = i.run_id WHERE i.status = 'active' ORDER BY i.id`,
+    );
     return {
       run: run.rows[0] ?? null,
       lastSeq,
       zones: zones.rows,
       drivers: drivers.rows,
       orders: orders.rows.map((order) => order.view),
+      incidents: incidents.rows.map((incident) => incident.view),
     };
   });
 }

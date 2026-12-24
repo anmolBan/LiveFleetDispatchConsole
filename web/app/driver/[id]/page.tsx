@@ -6,6 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { DriverSession, type DriverView } from '@/lib/driver-session';
 import { formatClock } from '@/lib/format';
+import { Report } from './report';
 import { Task } from './task';
 
 // The map library needs a real browser, so it is never rendered on the server
@@ -41,6 +42,7 @@ export default function DriverPage() {
 }
 
 function App({ view, session }: { view: DriverView; session: DriverSession }) {
+  const [reporting, setReporting] = useState(false);
   if (view.connection === 'elsewhere') {
     return (
       <Message title={`${view.name} is open somewhere else`} text="Only one tab can drive at a time.">
@@ -79,7 +81,20 @@ function App({ view, session }: { view: DriverView; session: DriverSession }) {
       </div>
       <section className="border-t border-slate-200 p-4 pb-6">
         {view.notice && <p role="status" className="mb-3 font-medium text-slate-900">{view.notice}</p>}
-        <Task view={view} session={session} />
+        {/* An offer lasts only seconds, so it comes before an unfinished report */}
+        <div hidden={reporting && !view.work?.offer}>
+          <Task view={view} session={session} />
+          {!view.work?.offer && (
+            <button onClick={() => setReporting(true)} className="mt-3 min-h-11 w-full font-medium text-blue-700 hover:underline">
+              Report a problem
+            </button>
+          )}
+        </div>
+        {reporting && (
+          <div hidden={!!view.work?.offer}>
+            <Report session={session} online={online} onClose={() => setReporting(false)} />
+          </div>
+        )}
       </section>
     </>
   );

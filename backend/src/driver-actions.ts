@@ -29,7 +29,7 @@ export async function applyDriverAction(pool: Pool, osrmUrl: string, action: Dri
           [action.assignmentId, action.driverId, at, current.sim_now],
         );
         if (!accepted.rowCount) throw new AppError(409, 'OFFER_CLOSED', 'This offer has expired or was withdrawn');
-        await tx.query('UPDATE orders SET eta = $2 WHERE id = $1', [current.order_id, new Date(action.at + seconds * 1000)]);
+        await tx.query('UPDATE orders SET eta = $2, delay_s = 0 WHERE id = $1', [current.order_id, new Date(action.at + seconds * 1000)]);
         await saveRoute(tx, action.driverId, legs);
         await appendEvent(tx, { ...event, name: 'offer_accepted' });
       });
@@ -53,7 +53,7 @@ export async function applyDriverAction(pool: Pool, osrmUrl: string, action: Dri
       const legs = await route(osrmUrl, [action.position, current.dropoff]);
       await once(pool, action, async (tx) => {
         const updated = await tx.query(
-          `UPDATE orders SET status = 'picked_up', picked_up_at = $2, eta = $3 WHERE id = $1 AND status = 'assigned'`,
+          `UPDATE orders SET status = 'picked_up', picked_up_at = $2, eta = $3, delay_s = 0 WHERE id = $1 AND status = 'assigned'`,
           [current.order_id, at, new Date(action.at + legSeconds(legs[0]!) * 1000)],
         );
         if (!updated.rowCount) throw new AppError(409, 'WRONG_STATUS', 'This order cannot be picked up now');

@@ -147,3 +147,36 @@
 ## A driver who missed an order can be asked again
 - **Options:** never offer the same order to the same driver again, or allow it after a while.
 - **Chosen:** after 10 minutes. With "never", an order that everyone had refused once was stuck for the rest of the shift.
+
+## The copilot looks things up, it does not know things
+- **Options:** give the AI all shift data and let it answer, let it write SQL, or let it choose from fixed lookups.
+- **Chosen:** six fixed, read-only lookups. The AI fills in their filters, our code runs them, and the AI words the answer.
+- **Why:** AI-written SQL could read or change anything, and language models filter and count badly. Here our code does both.
+- **Against invented answers:** an answer that mentions a driver, order or number that was not looked up is refused.
+  The next model is asked, and if none gives a valid answer, our code writes a plain one. The data is always shown below the answer.
+- **Trade-off:** it can only answer what the lookups cover, and says so otherwise. A sentence can also still combine
+  correct facts wrongly, which is why the data is shown.
+- Driver names are replaced by numbers such as D12 before anything is sent to the AI, and put back afterwards.
+- "Late" uses the arrival time calculated when the driver accepted or picked up the order. If that time has passed, the current time counts.
+- Ready-made questions need no AI, so a demonstration never depends on the free limit.
+
+## Voice notes: two AI steps, and our code decides what they mean
+- **Steps:** Whisper turns speech into text, a language model turns the text into type, place and delay, and our code does the rest.
+- **Why two steps:** the dispatcher sees the driver's own words, a typed message takes the same path, and each step can be checked.
+- **Against invented details:** the AI must quote the words that name the place and the delay. What it cannot quote counts as not said.
+  Then the driver's GPS position and the usual delay for that type are used, and the page says that the delay is only the usual one.
+- **Silence and noise:** Whisper invents sentences for them. A text it is unsure of is refused, and so is a text that reports no problem.
+  In testing, silence and plain noise were refused, and speech was understood even with noise louder than the voice.
+  The voice in these tests was a computer voice, so real accents may do worse.
+- **Privacy:** recordings are not stored, only the text. They do go to Groq, including any name the driver says.
+
+## Which orders an incident delays
+- The driver who reports it on the spot is always delayed. Traffic, accidents, closed roads and weather also delay every
+  order whose remaining route passes within 300 to 1500 m. A breakdown or a customer problem delays only that driver.
+- **Places:** if the driver names a known place more than 2.5 km away, the incident is there. Otherwise the GPS position is more exact.
+- **Two reports, one jam:** the longest delay counts. They are not added up.
+- The delay is stored next to the ETA, so solving the incident gives exactly the old ETA back.
+- It is checked again every 10 simulated seconds. Once a driver is past the incident, their delay disappears.
+- An incident ends when the dispatcher clicks "Solved", or by itself after an hour or its own delay, whichever is longer.
+- **Trade-off:** drivers are not sent around the incident, and the simulated cars do not slow down. Only the expected arrival changes.
+- **Trade-off:** only the 12 well-known places of this city are recognised by name.

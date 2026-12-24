@@ -1,7 +1,7 @@
 'use client';
 
 import type { OrderView } from '@fleet/shared';
-import { formatTime, statusText, willBeLate } from '@/lib/format';
+import { formatTime, isActive, statusText, willBeLate } from '@/lib/format';
 import type { LiveState } from '@/lib/live-feed';
 import { DriverSuggestions } from './driver-suggestions';
 
@@ -31,6 +31,7 @@ export function OrderList({ orders, drivers, freeDrivers, onAssign, onSelectDriv
             {order.eta && (
               <span className={willBeLate(order) ? 'font-medium text-red-700' : ''}>
                 , ETA {formatTime(order.eta)}{willBeLate(order) && ' (late)'}
+                {isActive(order) && order.delayMinutes > 0 && `, ${order.delayMinutes} min from incidents`}
               </span>
             )}
           </p>

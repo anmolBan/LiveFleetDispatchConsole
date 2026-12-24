@@ -1,4 +1,4 @@
-import type { LonLat } from '@fleet/shared';
+import { moveBy, type LonLat } from '@fleet/shared';
 import type { FeatureCollection } from 'geojson';
 import * as maplibregl from 'maplibre-gl';
 import type { CircleLayerSpecification, StyleSpecification } from 'maplibre-gl';
@@ -20,6 +20,9 @@ export const collection = (features: FeatureCollection['features']): FeatureColl
 
 export const line = (coordinates: LonLat[]) =>
   collection(coordinates.length > 1 ? [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates } }] : []);
+
+export const circle = (centre: LonLat, radiusM: number): LonLat[] =>
+  Array.from({ length: 49 }, (_, i) => moveBy(centre, radiusM * Math.cos((i * Math.PI) / 24), radiusM * Math.sin((i * Math.PI) / 24)));
 
 /** The street map, or a plain background if the map service cannot be reached. */
 export async function loadStyle(): Promise<StyleSpecification> {

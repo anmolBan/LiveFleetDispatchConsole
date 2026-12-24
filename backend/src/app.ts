@@ -6,11 +6,12 @@ import { z } from 'zod';
 import { Ai } from './ai.ts';
 import { assignOrder } from './assign.ts';
 import { currentDispatcher, findDispatcher, registerAuth, requireDispatcher, SESSION_COOKIE } from './auth.ts';
+import { askCopilot } from './copilot.ts';
 import type { Pool } from './db.ts';
 import { DispatcherHub } from './dispatcher-hub.ts';
 import { listDrivers } from './driver-control.ts';
 import { AppError } from './errors.ts';
-import { orderRequest } from './messages.ts';
+import { copilotRequest, orderRequest } from './messages.ts';
 import { createOrder } from './orders.ts';
 import { readSnapshot, readTrack, readZoneTotals } from './queries.ts';
 import { Simulation } from './simulation.ts';
@@ -18,6 +19,11 @@ import { suggestDrivers } from './suggestions.ts';
 
 const id = z.number().int().positive().max(2_147_483_647);
 const idInUrl = z.object({ id: z.coerce.number().pipe(id) });
+
+const noteQuery = z.object({ run: z.coerce.number().pipe(id), epoch: z.coerce.number().pipe(id), action: z.uuid() });
+const noteText = z.object({ text: z.string().trim().min(3).max(1000) });
+const MAX_AUDIO_BYTES = 5 * 1024 * 1024;
+const NOTES_PER_MINUTE = 6;
 
 export type AppOptions = { pool: Pool; osrmUrl: string; simulatorKey: string; cookieSecure: boolean; groqKey: string | null; groqUrl: string; logger?: boolean };
 
@@ -80,6 +86,21 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     );
   });
 
+  // A driver reports a problem: recorded speech, or { text }
+  app.addContentTypeParser(/^audio\//, { parseAs: 'buffer', bodyLimit: MAX_AUDIO_BYTES }, (_request, body, done) => done(null, body));
+  const limitNotes = app.rateLimit({
+    max: NOTES_PER_MINUTE, timeWindow: '1 minute',
+    keyGenerator: (request) => `note:${(request.query as { run?: string }).run}:${(request.params as { id: string }).id}`,
+    errorResponseBuilder: () => new AppError(429, 'TOO_MANY_NOTES', 'Too many messages. Please wait a minute.'),
+  });
+  app.post('/api/driver-app/drivers/:id/notes', { preHandler: limitNotes }, async (request, reply) => {
+    const { run, epoch, action } = noteQuery.parse(request.query);
+    const note = Buffer.isBuffer(request.body)
+      ? { actionId: action, audio: request.body, contentType: request.headers['content-type']! }
+      : { actionId: action, ...noteText.parse(request.body) };
+    return reply.status(201).send(await simulation.report(idInUrl.parse(request.params).id, { runId: run, epoch }, note));
+  });
+
   await app.register(async (dispatch) => {
     requireDispatcher(dispatch, pool);
 
@@ -94,6 +115,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       if (!track) throw new AppError(404, 'DRIVER_NOT_FOUND', 'This driver is not on this shift');
       return track;
     });
+
+    dispatch.post('/api/incidents/:id/resolve', async (request) => {
+      await simulation.resolve(idInUrl.parse(request.params).id, currentDispatcher(request).id);
+      return { ok: true };
+    });
+
+    dispatch.post('/api/copilot', async (request) => askCopilot(pool, options.osrmUrl, ai, copilotRequest.parse(request.body)));
 
     dispatch.post('/api/orders', async (request, reply) => {
       const order = await createOrder(pool, orderRequest.parse(request.body), currentDispatcher(request).id);

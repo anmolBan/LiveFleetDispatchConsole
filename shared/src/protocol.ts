@@ -147,10 +147,39 @@ export type OrderView = {
   zoneName: string | null;
   deadline: string;
   eta: string | null;
+  /** The part of the ETA that comes from incidents. */
+  delayMinutes: number;
+  incidentIds: number[];
   deliveredAt: string | null;
   status: OrderStatus;
   assignmentStatus: 'offered' | 'accepted' | 'completed' | null;
   driverId: number | null;
+};
+
+export const INCIDENT_TYPES = ['traffic', 'accident', 'road_closed', 'breakdown', 'weather', 'customer', 'other'] as const;
+export type IncidentType = (typeof INCIDENT_TYPES)[number];
+
+export const INCIDENT_NAMES: Record<IncidentType, string> = {
+  traffic: 'Heavy traffic', accident: 'Accident', road_closed: 'Road closed', breakdown: 'Vehicle problem', weather: 'Bad weather',
+  customer: 'Customer problem', other: 'Other problem',
+};
+
+export type Incident = {
+  id: number;
+  type: IncidentType;
+  /** Such as "Near Koramangala". */
+  place: string;
+  position: LonLat;
+  /** Routes that pass within this distance are delayed too. 0 means only the driver who reported it. */
+  radiusM: number;
+  delayMinutes: number;
+  /** The driver did not say how long, so this is the usual delay for this type. */
+  delayEstimated: boolean;
+  driverId: number;
+  source: 'voice' | 'text';
+  transcript: string;
+  createdAt: string;
+  status: 'active' | 'resolved';
 };
 
 /** An order created by hand. The deadline is that many simulated minutes from now. */
@@ -168,6 +197,28 @@ export type DriverSuggestion = {
 
 /** The best drivers first. "score" means the formula ranked them, without AI. */
 export type Suggestions = { source: 'ai' | 'score'; drivers: DriverSuggestion[] };
+
+/** What one lookup of the copilot found. Written by our code, never by the AI. */
+export type CopilotEvidence = { title: string; total: number; rows: { driverId: number | null; text: string }[] };
+
+/** "rules" means the AI was not available, so our code wrote the answer. */
+export type CopilotAnswer = {
+  source: 'ai' | 'rules';
+  /** The answer in pieces. A piece with a driver can be clicked. */
+  parts: { text: string; driverId?: number }[];
+  evidence: CopilotEvidence[];
+};
+
+/** Earlier questions give meaning to a follow-up such as "and in the South Zone?". */
+export type CopilotRequest = { question: string; previous: string[] };
+
+/** These work without AI too, because the copilot already knows what to look up. */
+export const READY_QUESTIONS = [
+  'Which drivers will miss their deadline?',
+  'Which orders are waiting for a driver?',
+  'How is the shift going?',
+  'Which zones need more drivers?',
+] as const;
 
 /** Orders count in the zone of their drop-off, drivers in the zone they are in now. */
 export type ZoneTotals = {
@@ -187,6 +238,7 @@ export type Snapshot = {
   zones: { id: number; name: string; area: { type: 'Polygon'; coordinates: LonLat[][] } }[];
   drivers: (LivePosition & { name: string; vehicle: string })[];
   orders: OrderView[];
+  incidents: Incident[];
 };
 
 export type LiveEvent = {
@@ -197,6 +249,7 @@ export type LiveEvent = {
   occurredAt: string;
   driverId: number | null;
   order: OrderView | null;
+  incident: Incident | null;
 };
 
 export type ToDispatcher =

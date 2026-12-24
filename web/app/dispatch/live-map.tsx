@@ -1,6 +1,6 @@
 'use client';
 
-import type { DriverTrack, LonLat, OrderView } from '@fleet/shared';
+import { INCIDENT_NAMES, type DriverTrack, type LonLat, type OrderView } from '@fleet/shared';
 import * as maplibregl from 'maplibre-gl';
 import type { GeoJSONSource } from 'maplibre-gl';
 import { useEffect, useRef, useState } from 'react';
@@ -8,7 +8,7 @@ import { isActive } from '@/lib/format';
 import { GlidingPoint } from '@/lib/glide';
 import type { LiveFeed, LiveState } from '@/lib/live-feed';
 import type { Draft } from './order-form';
-import { collection, line, loadStyle, STOP_COLOURS, stopsLayer } from '@/lib/map';
+import { circle, collection, line, loadStyle, STOP_COLOURS, stopsLayer } from '@/lib/map';
 
 const CENTRE: LonLat = [77.6, 12.97];
 const NO_SIGNAL_AFTER_MS = 10_000;
@@ -32,9 +32,10 @@ type Props = {
 };
 
 function addLayers(map: maplibregl.Map): void {
-  for (const id of ['zones', 'trail', 'route', 'stops', 'drivers']) map.addSource(id, { type: 'geojson', data: collection([]) });
+  for (const id of ['zones', 'incidents', 'trail', 'route', 'stops', 'drivers']) map.addSource(id, { type: 'geojson', data: collection([]) });
   map.addLayer({ id: 'zones', type: 'fill', source: 'zones', paint: { 'fill-color': ['get', 'colour'], 'fill-opacity': 0.08 } });
   map.addLayer({ id: 'zone-borders', type: 'line', source: 'zones', paint: { 'line-color': ['get', 'colour'], 'line-width': 1.5 } });
+  map.addLayer({ id: 'incidents', type: 'fill', source: 'incidents', paint: { 'fill-color': '#dc2626', 'fill-opacity': 0.25 } });
   map.addLayer({ id: 'trail', type: 'line', source: 'trail', paint: { 'line-color': '#64748b', 'line-width': 3, 'line-dasharray': [1, 1] } });
   map.addLayer({ id: 'route', type: 'line', source: 'route', paint: { 'line-color': '#7c3aed', 'line-width': 5, 'line-opacity': 0.7 } });
   map.addLayer(stopsLayer);
@@ -168,6 +169,24 @@ export default function LiveMap({ feed, state, selectedId, track, onSelect, high
     });
     return () => labels.forEach((label) => label.remove());
   }, [map, state.zones]);
+
+  useEffect(() => {
+    if (!map) return;
+    map.getSource<GeoJSONSource>('incidents')?.setData(
+      collection(
+        state.incidents.filter(({ radiusM }) => radiusM > 0).map(({ position, radiusM }) => ({
+          type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [circle(position, radiusM)] },
+        })),
+      ),
+    );
+    const labels = state.incidents.map((incident) => {
+      const element = document.createElement('div');
+      element.textContent = INCIDENT_NAMES[incident.type];
+      element.className = 'pointer-events-none rounded bg-red-700 px-1.5 py-0.5 text-xs font-semibold text-white shadow';
+      return new maplibregl.Marker({ element, anchor: 'bottom', offset: [0, -10] }).setLngLat(incident.position).addTo(map);
+    });
+    return () => labels.forEach((label) => label.remove());
+  }, [map, state.incidents]);
 
   useEffect(() => {
     const order = state.orders.find((candidate: OrderView) => isActive(candidate) && candidate.driverId === selectedId);

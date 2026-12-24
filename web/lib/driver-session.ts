@@ -93,6 +93,12 @@ export class DriverSession {
     this.flush();
   }
 
+  /** Where to send a note about a problem. The action ID stays the same when a note is sent again. */
+  notesPath(actionId: string): string {
+    const { runId, epoch } = this.control ?? { runId: 0, epoch: 0 };
+    return `/driver-app/drivers/${this.driverId}/notes?run=${runId}&epoch=${epoch}&action=${actionId}`;
+  }
+
   /** Hands the driver back to the simulator. */
   release(): void {
     this.flush();
