@@ -12,6 +12,8 @@ export type EventName =
   | 'offer_expired'
   | 'order_picked_up'
   | 'order_delivered'
+  | 'order_given_back'
+  | 'order_cancelled'
   | 'eta_changed'
   | 'incident_reported'
   | 'incident_resolved';

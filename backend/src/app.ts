@@ -7,13 +7,17 @@ import { Ai } from './ai.ts';
 import { assignOrder } from './assign.ts';
 import { currentDispatcher, findDispatcher, registerAuth, requireDispatcher, SESSION_COOKIE } from './auth.ts';
 import { askCopilot } from './copilot.ts';
+import { Bus } from './bus.ts';
 import type { Pool } from './db.ts';
 import { DispatcherHub } from './dispatcher-hub.ts';
 import { listDrivers } from './driver-control.ts';
+import { DriverGateway } from './driver-gateway.ts';
 import { AppError } from './errors.ts';
+import { reportIncident } from './incident-reports.ts';
 import { copilotRequest, orderRequest } from './messages.ts';
-import { createOrder } from './orders.ts';
+import { cancelOrder, createOrder } from './orders.ts';
 import { readSnapshot, readTrack, readZoneTotals } from './queries.ts';
+import { ShiftQueue } from './shift-queue.ts';
 import { Simulation } from './simulation.ts';
 import { suggestDrivers } from './suggestions.ts';
 
@@ -25,14 +29,29 @@ const noteText = z.object({ text: z.string().trim().min(3).max(1000) });
 const MAX_AUDIO_BYTES = 5 * 1024 * 1024;
 const NOTES_PER_MINUTE = 6;
 
-export type AppOptions = { pool: Pool; osrmUrl: string; simulatorKey: string; cookieSecure: boolean; groqKey: string | null; groqUrl: string; logger?: boolean };
+export type AppOptions = {
+  pool: Pool;
+  redisUrl: string;
+  /** Keeps the tests apart from each other and from the demo. */
+  redisPrefix?: string;
+  osrmUrl: string;
+  simulatorKey: string;
+  cookieSecure: boolean;
+  groqKey: string | null;
+  groqUrl: string;
+  logger?: boolean;
+};
 
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const { pool } = options;
   const app = Fastify({ logger: options.logger ? { level: 'warn' } : false });
-  const hub = new DispatcherHub(pool);
+  const bus = await Bus.open(options.redisUrl, options.redisPrefix);
+  const queue = new ShiftQueue(bus);
+  const hub = new DispatcherHub(pool, bus);
   const ai = new Ai(pool, options.groqKey, options.groqUrl);
-  const simulation = new Simulation(pool, hub, options.osrmUrl, ai);
+  const simulation = new Simulation(pool, bus, queue, hub, options.osrmUrl, ai);
+  const drivers = new DriverGateway(bus, queue);
+  await Promise.all([queue.listen(), hub.listen(), simulation.listen(), drivers.listen()]);
 
   app.setErrorHandler((error: Error & { statusCode?: number }, request, reply) => {
     if (error instanceof AppError) {
@@ -51,12 +70,14 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   // Live connections never end by themselves, so they are cut before the server waits for requests to finish
   app.addHook('preClose', async () => {
     hub.close();
-    simulation.close();
+    drivers.close();
+    await simulation.close();
   });
+  app.addHook('onClose', async () => bus.close());
   await app.register(websocket, { options: { maxPayload: 32 * 1024 * 1024 } });
 
   app.get('/health', async () => {
-    await pool.query('SELECT 1');
+    await Promise.all([pool.query('SELECT 1'), bus.redis.ping()]);
     return { ok: true };
   });
 
@@ -69,7 +90,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   };
   app.get('/simulator', { websocket: true, onRequest: requireSimulatorKey }, (socket) => simulation.connect(socket));
 
-  await registerAuth(app, pool, options.cookieSecure);
+  await registerAuth(app, pool, bus, options.cookieSecure);
 
   // The driver app has no login: anyone may be any simulated driver
   app.get('/api/driver-app/drivers', async () => listDrivers(pool));
@@ -79,7 +100,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const driver = idInUrl.safeParse(request.params);
     const previous = z.object({ run: z.coerce.number().pipe(id), epoch: z.coerce.number().pipe(id) }).safeParse(request.query);
     if (!driver.success) return socket.close(DRIVER_CLOSED.unavailable, 'This driver does not exist');
-    simulation.connectDriverApp(
+    drivers.connect(
       socket,
       driver.data.id,
       previous.success ? { runId: previous.data.run, epoch: previous.data.epoch } : null,
@@ -98,7 +119,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const note = Buffer.isBuffer(request.body)
       ? { actionId: action, audio: request.body, contentType: request.headers['content-type']! }
       : { actionId: action, ...noteText.parse(request.body) };
-    return reply.status(201).send(await simulation.report(idInUrl.parse(request.params).id, { runId: run, epoch }, note));
+    return reply.status(201).send(await reportIncident(pool, queue, ai, idInUrl.parse(request.params).id, { runId: run, epoch }, note));
   });
 
   await app.register(async (dispatch) => {
@@ -117,7 +138,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     });
 
     dispatch.post('/api/incidents/:id/resolve', async (request) => {
-      await simulation.resolve(idInUrl.parse(request.params).id, currentDispatcher(request).id);
+      const { id: incidentId } = idInUrl.parse(request.params);
+      await queue.ask({ type: 'resolve_incident', incidentId, dispatcherId: currentDispatcher(request).id });
       return { ok: true };
     });
 
@@ -137,9 +159,17 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       const { driverId } = z.object({ driverId: id }).parse(request.body);
       const dispatcherId = currentDispatcher(request).id;
       const offer = await assignOrder(pool, { orderId, driverId, source: 'manual', dispatcherId });
-      simulation.offer(offer);
+      queue.tell({ type: 'offer', offer });
       hub.eventsChanged();
       return reply.status(201).send(offer);
+    });
+
+    dispatch.post('/api/orders/:id/cancel', async (request) => {
+      const { id: orderId } = idInUrl.parse(request.params);
+      const driverId = await cancelOrder(pool, orderId, currentDispatcher(request).id);
+      if (driverId !== null) queue.tell({ type: 'order_cancelled', driverId, orderId });
+      hub.eventsChanged();
+      return { ok: true };
     });
 
     // ?after= is the last event number the browser has seen

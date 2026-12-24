@@ -1,6 +1,7 @@
 import { distanceM, placeName, type NewOrder, type OrderRequest } from '@fleet/shared';
 import type { PoolClient } from 'pg';
 import { transaction, type Pool } from './db.ts';
+import { endAssignment } from './driver-actions.ts';
 import { AppError } from './errors.ts';
 import { appendEvent } from './events.ts';
 
@@ -54,5 +55,30 @@ export async function createOrder(pool: Pool, request: OrderRequest, dispatcherI
       deadline: run.sim_now.getTime() + minutes * 60_000,
     };
     return { id: await insertOrder(tx, run.id, order, run.sim_now, dispatcherId), code };
+  });
+}
+
+/** Cancels an order for good, as long as nobody has picked it up. Returns the driver who loses it, if any. */
+export async function cancelOrder(pool: Pool, orderId: number, dispatcherId: number): Promise<number | null> {
+  return transaction(pool, async (tx) => {
+    const { rows } = await tx.query<{ run_id: number; sim_now: Date }>(
+      `UPDATE orders o SET status = 'cancelled', eta = NULL, delay_s = 0
+       FROM runs r
+       WHERE o.id = $1 AND o.status IN ('created', 'assigned') AND r.id = o.run_id AND r.status = 'active'
+       RETURNING o.run_id, r.sim_now`,
+      [orderId],
+    );
+    const run = rows[0];
+    if (!run) {
+      const exists = await tx.query<{ status: string }>('SELECT status FROM orders WHERE id = $1', [orderId]);
+      if (!exists.rows[0]) throw new AppError(404, 'ORDER_NOT_FOUND', 'This order does not exist');
+      if (exists.rows[0].status === 'picked_up') throw new AppError(409, 'ALREADY_PICKED_UP', 'The driver already has the parcel, so this order cannot be cancelled');
+      throw new AppError(409, 'ORDER_CLOSED', 'This order is already over');
+    }
+    const driverId = await endAssignment(tx, orderId, run.sim_now);
+    await appendEvent(tx, {
+      runId: run.run_id, name: 'order_cancelled', orderId, driverId: driverId ?? undefined, payload: { dispatcherId }, occurredAt: run.sim_now,
+    });
+    return driverId;
   });
 }

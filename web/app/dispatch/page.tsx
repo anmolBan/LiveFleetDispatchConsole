@@ -114,6 +114,15 @@ export default function DispatchPage() {
     }
   }
 
+  async function cancelOrder(orderId: number) {
+    setError('');
+    try {
+      await api(`/orders/${orderId}/cancel`, {});
+    } catch (failure) {
+      handleError(failure);
+    }
+  }
+
   async function resolveIncident(incidentId: number) {
     setError('');
     try {
@@ -138,6 +147,7 @@ export default function DispatchPage() {
   const listed = zoneName ? open.filter((order) => (order.zoneName ?? 'Outside zones') === zoneName) : open;
   const selectedOrder = open.find((order) => order.driverId === selectedId);
   const delivered = state.orders.filter((order) => order.status === 'delivered').length;
+  const cancelled = state.orders.filter((order) => order.status === 'cancelled').length;
 
   return (
     <div className="flex h-screen flex-col">
@@ -226,7 +236,7 @@ export default function DispatchPage() {
           <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-2">
             <div>
               <h2 className="font-semibold">{zoneName ? `Orders to ${zoneName}` : 'Open orders'} ({listed.length})</h2>
-              <p className="text-xs text-slate-600">{delivered} delivered this shift</p>
+              <p className="text-xs text-slate-600">{delivered} delivered{cancelled > 0 && `, ${cancelled} cancelled`} this shift</p>
             </div>
             {!draft && (
               <button
@@ -245,6 +255,7 @@ export default function DispatchPage() {
             drivers={state.drivers}
             freeDrivers={freeDrivers}
             onAssign={(orderId, driverId) => void assign(orderId, driverId)}
+            onCancel={cancelOrder}
             onSelectDriver={setSelectedId}
           />
         </aside>

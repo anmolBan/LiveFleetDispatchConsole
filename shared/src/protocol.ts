@@ -17,9 +17,10 @@ export type Fix = {
   odometerM: number;
 };
 
-export type DriverAction = { actionId: string; driverId: number; at: number; position: LonLat } & (
+/** "give_back" means that the driver cannot do an accepted order, so another driver needs to take it. */
+export type DriverAction = { actionId: string; driverId: number; at: number; position: LonLat; odometerM: number } & (
   | { type: 'accept' | 'reject'; assignmentId: number }
-  | { type: 'picked_up' | 'delivered'; orderId: number }
+  | { type: 'picked_up' | 'delivered' | 'give_back'; orderId: number }
 );
 
 /** Where to drive next. The first leg ends at the next stop, and the last one at the drop-off. */
@@ -72,6 +73,7 @@ export type Offer = { assignmentId: number; orderId: number; driverId: number; e
 export type RunSummary = {
   orders: number;
   delivered: number;
+  cancelled: number;
   onTime: number;
   /** All late minutes added up. */
   lateMinutes: number;
@@ -88,6 +90,8 @@ export type BackendTook = { reading: number; gps: number; orders: number };
 export type ToSimulator =
   | { type: 'started'; runId: number }
   | { type: 'offer'; offer: Offer }
+  /** A dispatcher cancelled an order that this driver was offered or was driving for. */
+  | { type: 'order_cancelled'; driverId: number; orderId: number }
   /** A person drives now. The simulator must leave this driver alone until it is released. */
   | { type: 'taken_over'; driverId: number }
   | { type: 'released'; driverId: number; position: LonLat; odometerM: number; job: Job | null }

@@ -61,7 +61,7 @@ Drivers are written as D followed by a number, orders as ORD-001 or MAN-001.
 Set every filter that does not apply to null.
 - "punctuality" late: is late or will miss the deadline.
 - "dueWithinMinutes": only orders whose deadline is that soon.
-- "orderStatus" open: everything that is not delivered yet.
+- "orderStatus" open: everything that is not delivered or cancelled yet.
 - "sortBy" most_late, most_delivered, most_distance: when the question asks for the most or the best.
 Use as few lookups as possible, at most ${MAX_LOOKUPS}. Earlier questions only explain what a follow-up question means.
 

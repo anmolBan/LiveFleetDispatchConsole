@@ -81,6 +81,7 @@ export async function runScenario(scenario: Scenario, options: RunOptions): Prom
       for (;;) {
         const answer = await connection.receive();
         if (answer.type === 'offer') drivers.get(answer.offer.driverId)?.receiveOffer(answer.offer, now);
+        if (answer.type === 'order_cancelled') drivers.get(answer.driverId)?.orderCancelled(answer.orderId, now);
         if (answer.type === 'taken_over') drivers.get(answer.driverId)?.takenOver();
         if (answer.type === 'released') drivers.get(answer.driverId)?.released(answer.position, answer.odometerM, answer.job, now);
         if (answer.type === 'ack') {

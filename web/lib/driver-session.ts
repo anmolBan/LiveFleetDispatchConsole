@@ -23,7 +23,7 @@ export type DriverView = {
   notice: string;
 };
 
-type NewAction = { type: 'accept' | 'reject'; assignmentId: number } | { type: 'picked_up' | 'delivered'; orderId: number };
+type NewAction = { type: 'accept' | 'reject'; assignmentId: number } | { type: 'picked_up' | 'delivered' | 'give_back'; orderId: number };
 
 const RETRY_WAITING_MS = 2000;
 const MAX_RETRY_MS = 5000;
@@ -90,6 +90,16 @@ export class DriverSession {
     this.drive([]);
     const late = now > Date.parse(work.order.deadline);
     this.publish({ work: null, notice: `${work.order.code} delivered ${late ? 'late' : 'on time'}.` });
+    this.flush();
+  }
+
+  /** For a driver who accepted but cannot do it. Only possible before the pickup, and with a connection, because someone else must take over. */
+  giveBack(): void {
+    const { work, connection } = this.view;
+    if (!work || work.offer || work.order.status !== 'assigned' || connection !== 'online') return;
+    this.act({ type: 'give_back', orderId: work.order.id });
+    this.drive([]);
+    this.publish({ work: null, notice: `You gave ${work.order.code} back. Another driver will get it.` });
     this.flush();
   }
 
@@ -211,7 +221,7 @@ export class DriverSession {
     if (!work) {
       if (mine) {
         this.drive([]);
-        this.publish({ work: null, notice: mine.offer ? 'The offer is no longer available.' : `${mine.order.code} was taken back.` });
+        this.publish({ work: null, notice: mine.offer ? 'The offer is no longer available.' : `${mine.order.code} was cancelled.` });
       }
       return true;
     }
@@ -237,7 +247,7 @@ export class DriverSession {
 
   private act(action: NewAction): void {
     const { now, position } = this.view;
-    this.actions.push({ actionId: crypto.randomUUID(), driverId: this.driverId, at: now, position: position!, ...action });
+    this.actions.push({ actionId: crypto.randomUUID(), driverId: this.driverId, at: now, position: position!, odometerM: this.odometerM, ...action });
   }
 
   private drive(legs: Leg[]): void {

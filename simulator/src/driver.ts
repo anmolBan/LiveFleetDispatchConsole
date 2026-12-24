@@ -46,6 +46,15 @@ export class SimulatedDriver {
     if (job) this.start(job);
   }
 
+  /** A dispatcher cancelled an order. By now this driver may already have a newer offer, which must stay. */
+  orderCancelled(orderId: number, now: number): void {
+    if (this.offer?.orderId === orderId) {
+      this.offer = null;
+      this.answering = false;
+    }
+    if (this.orderId === orderId && (this.phase === 'to_pickup' || this.phase === 'at_pickup')) this.becomeIdle(now);
+  }
+
   receiveOffer(offer: Offer, now: number): void {
     const { respondSeconds, rejectChance, ignoreChance } = this.scenario.behaviour;
     const respondAt = now + Math.round(between(this.choices, respondSeconds)) * 1000;
@@ -145,6 +154,6 @@ export class SimulatedDriver {
   }
 
   private act(now: number, action: NewAction): DriverAction {
-    return { actionId: crypto.randomUUID(), driverId: this.id, at: now, position: this.position, ...action };
+    return { actionId: crypto.randomUUID(), driverId: this.id, at: now, position: this.position, odometerM: this.odometerM, ...action };
   }
 }

@@ -21,6 +21,18 @@ services:
       timeout: 10s
       retries: 60
 
+  # Passes work and news between the backends. It keeps nothing on disk: what matters is in PostgreSQL.
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6380}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
   osrm:
     build: ./osrm
     ports:
@@ -32,21 +44,25 @@ services:
       timeout: 3s
       retries: 30
 
+  # Two of them, so one can fail. They share the name "backend", and Docker spreads new connections over both.
   backend:
+    deploy:
+      replicas: 2
     build:
       context: .
       dockerfile: backend/Dockerfile
     environment:
       DATABASE_URL: postgres://fleet:fleet@db:5432/fleet
+      REDIS_URL: redis://redis:6379
       OSRM_URL: http://osrm:5000
       SIMULATOR_KEY: ${SIMULATOR_KEY:-local-simulator-key}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       PORT: "4000"
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
-    ports:
-      - "127.0.0.1:${BACKEND_PORT:-4000}:4000"
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       osrm:
         condition: service_healthy
@@ -55,6 +71,7 @@ services:
       interval: 3s
       timeout: 3s
       retries: 40
+    restart: on-failure
 
   # Plays the normal shift. Starting any other scenario takes over from it.
   simulator:

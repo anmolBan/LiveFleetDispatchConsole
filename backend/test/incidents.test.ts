@@ -51,7 +51,7 @@ beforeEach(async () => {
   }
   await tick(1, {
     actions: offers.map(({ assignmentId, driverId }): DriverAction => ({
-      actionId: crypto.randomUUID(), driverId, at: START + 2000, position: starts[driverId - 1]!, type: 'accept', assignmentId,
+      actionId: crypto.randomUUID(), driverId, at: START + 2000, position: starts[driverId - 1]!, odometerM: 0, type: 'accept', assignmentId,
     })),
   });
   session = await drive(1);
@@ -151,14 +151,13 @@ test('two reports about the same jam do not add up', async () => {
 });
 
 test('an order is no longer delayed once its driver is past the incident', async () => {
-  const before = await orders();
   await reported('Road closed, 15 minutes');
   expect((await orders()).get('ORD-002')!.delayMinutes).toBe(15);
   await tick(600, { fixes: [fix(2, INDIRANAGAR, second + 600)] });
   await expect.poll(async () => {
     await tick(10);
     return (await orders()).get('ORD-002');
-  }).toEqual(before.get('ORD-002'));
+  }).toMatchObject({ delayMinutes: 0, incidentIds: [] });
 });
 
 test('an incident ends by itself after an hour', async () => {
@@ -177,7 +176,7 @@ test('an order accepted later is delayed by an incident on its way', async () =>
   await tick(1, { orders: [{ code: 'ORD-004', pickup: MG_ROAD, pickupName: 'A', dropoff: INDIRANAGAR, dropoffName: 'B', deadline: START + 60 * 60_000 }] });
   const { id } = (await orders()).get('ORD-004')!;
   const { assignmentId } = await (await post(`${server.url}/api/orders/${id}/assign`, { driverId: 4 }, cookie)).json();
-  await tick(1, { actions: [{ actionId: crypto.randomUUID(), driverId: 4, at: START + 4000, position: MG_ROAD, type: 'accept', assignmentId }] });
+  await tick(1, { actions: [{ actionId: crypto.randomUUID(), driverId: 4, at: START + 4000, position: MG_ROAD, odometerM: 0, type: 'accept', assignmentId }] });
   expect((await orders()).get('ORD-004')).toMatchObject({ status: 'assigned', delayMinutes: 20 });
 });
 

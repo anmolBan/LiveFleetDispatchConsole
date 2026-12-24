@@ -91,6 +91,7 @@ try {
   });
   console.log(
     `Finished: ${summary.delivered} of ${summary.orders} orders delivered, ${summary.onTime} on time, ` +
+      `${summary.cancelled ? `${summary.cancelled} cancelled, ` : ''}` +
       `${summary.distanceKm.toFixed(1)} km driven`,
   );
 } catch (error) {

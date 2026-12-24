@@ -1,6 +1,7 @@
 'use client';
 
 import type { DriverSession, DriverView } from '@/lib/driver-session';
+import { useState } from 'react';
 import { formatTime } from '@/lib/format';
 
 const button = 'min-h-14 w-full rounded-xl px-4 text-lg font-semibold disabled:cursor-not-allowed disabled:opacity-50';
@@ -65,6 +66,28 @@ export function Task({ view, session }: { view: DriverView; session: DriverSessi
       <button onClick={() => (toPickup ? session.pickedUp() : session.delivered())} disabled={!arrived} className={primary}>
         {toPickup ? 'Picked up' : 'Delivered'}
       </button>
+      {toPickup && <GiveBack key={order.id} code={order.code} online={connection === 'online'} onConfirm={() => session.giveBack()} />}
+    </div>
+  );
+}
+
+/** Before the pickup a driver can still say no. Asks once more, because someone else then has to drive there. */
+function GiveBack({ code, online, onConfirm }: { code: string; online: boolean; onConfirm: () => void }) {
+  const [asking, setAsking] = useState(false);
+  if (!asking) {
+    return (
+      <button onClick={() => setAsking(true)} disabled={!online} className="min-h-11 w-full font-medium text-red-700 hover:underline disabled:opacity-50">
+        Cancel this order
+      </button>
+    );
+  }
+  return (
+    <div role="group" aria-label={`Cancel ${code}`} className="space-y-3 rounded-xl bg-red-50 p-3">
+      <p className="text-red-900">You will not drive for {code} any more. Another driver will get it.</p>
+      <div className="grid grid-cols-2 gap-3">
+        <button onClick={() => setAsking(false)} className={`${button} border border-slate-300 bg-white hover:bg-slate-50`}>Keep it</button>
+        <button onClick={onConfirm} disabled={!online} className={`${button} bg-red-700 text-white hover:bg-red-800`}>Cancel it</button>
+      </div>
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import type { LivePosition, ToDispatcher } from '@fleet/shared';
 import type { WebSocket } from 'ws';
+import type { Bus } from './bus.ts';
 import type { Pool } from './db.ts';
 import { eventsAfter, lastEventNumber } from './events.ts';
 
@@ -10,12 +11,13 @@ const TOO_FAR_BEHIND_BYTES = 1_000_000;
 type Client = { socket: WebSocket; after: number; alive: boolean; stillLoggedIn: () => Promise<boolean> };
 
 /**
- * Sends live data to every connected dispatcher.
+ * Sends live data to every dispatcher connected to this backend. Changes made by any backend arrive through Redis.
  * Positions may be skipped, because a newer one always follows. Events never are:
  * each client gets every event after the last number it has seen, in order.
  */
 export class DispatcherHub {
   private readonly pool: Pool;
+  private readonly bus: Bus;
   private readonly clients = new Set<Client>();
   private readonly changed = new Map<number, LivePosition>();
   private clock = { now: 0, sentAt: 0 };
@@ -26,10 +28,19 @@ export class DispatcherHub {
   private eventsRequested = false;
   private readonly checkTimer = setInterval(() => void this.checkClients(), CHECK_EVERY_MS);
 
-  constructor(pool: Pool) {
+  constructor(pool: Pool, bus: Bus) {
     this.pool = pool;
-    this.enqueue(async () => {
-      this.lastSeq = await lastEventNumber(pool);
+    this.bus = bus;
+    bus.onGap(() => this.readEvents());
+  }
+
+  async listen(): Promise<void> {
+    this.lastSeq = await lastEventNumber(this.pool);
+    await this.bus.subscribe('events', () => this.readEvents());
+    await this.bus.subscribe('positions', (text) => {
+      for (const { socket } of this.clients) {
+        if (socket.bufferedAmount < TOO_FAR_BEHIND_BYTES) socket.send(text);
+      }
     });
   }
 
@@ -47,6 +58,10 @@ export class DispatcherHub {
 
   /** Call after committing anything that recorded an event. */
   eventsChanged(): void {
+    this.bus.publish('events', null);
+  }
+
+  private readEvents(): void {
     if (this.eventsRequested) return;
     this.eventsRequested = true;
     this.enqueue(async () => {
@@ -82,16 +97,13 @@ export class DispatcherHub {
     if (this.positionTimer) clearTimeout(this.positionTimer);
     this.positionTimer = null;
     this.lastPositionsAt = performance.now();
-    const text = JSON.stringify({
+    this.bus.publish('positions', {
       type: 'positions',
       ...this.clock,
       ageMs: Date.now() - this.clock.sentAt,
       drivers: [...this.changed.values()],
     } satisfies ToDispatcher);
     this.changed.clear();
-    for (const { socket } of this.clients) {
-      if (socket.bufferedAmount < TOO_FAR_BEHIND_BYTES) socket.send(text);
-    }
   }
 
   private send(client: Client, message: ToDispatcher): void {

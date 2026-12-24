@@ -3,11 +3,11 @@ import { z } from 'zod';
 
 const id = z.int().positive();
 const lonLat = z.tuple([z.number().min(-180).max(180), z.number().min(-90).max(90)]);
-const actionBase = { actionId: z.uuid(), driverId: id, at: z.number(), position: lonLat };
+const actionBase = { actionId: z.uuid(), driverId: id, at: z.number(), position: lonLat, odometerM: z.number().nonnegative() };
 
 const driverAction = z.discriminatedUnion('type', [
   z.object({ ...actionBase, type: z.enum(['accept', 'reject']), assignmentId: id }),
-  z.object({ ...actionBase, type: z.enum(['picked_up', 'delivered']), orderId: id }),
+  z.object({ ...actionBase, type: z.enum(['picked_up', 'delivered', 'give_back']), orderId: id }),
 ]);
 
 const fix = z.object({

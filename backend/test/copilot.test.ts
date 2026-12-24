@@ -33,7 +33,7 @@ beforeAll(async () => {
     offers.push(await (await post(`${server.url}/api/orders/${rows[driverId - 1]!.id}/assign`, { driverId }, cookie)).json());
   }
   const accept = (offer: { assignmentId: number; driverId: number }): DriverAction => ({
-    actionId: crypto.randomUUID(), driverId: offer.driverId, at: START + 2000, position: NORTH, type: 'accept', assignmentId: offer.assignmentId,
+    actionId: crypto.randomUUID(), driverId: offer.driverId, at: START + 2000, position: NORTH, odometerM: 0, type: 'accept', assignmentId: offer.assignmentId,
   });
   await sendTick(simulator, 2, { actions: offers.map(accept) });
   await sendTick(simulator, 180, { fixes: [fix(1, NORTH), fix(2, NORTH), fix(3, EAST)] });
@@ -149,4 +149,12 @@ test('checks and names treat text literally', () => {
   expect(() => checkAnswer('At 09:26, D1 has ORD-012 and drove 4.5 km.', facts, names)).not.toThrow();
   expect(() => checkAnswer('D1 has 12 orders.', facts, names)).toThrow(); // the 12 of ORD-012 does not count
   expect(hideNames('Kabir, KABIR RAO and Kabirs', names)).toBe('D1, D1 and Kabirs');
+});
+
+test('a cancelled order is counted, but never as late', async () => {
+  const { rows } = await server.pool.query<{ id: number }>(`SELECT id FROM orders WHERE code = 'ORD-001'`);
+  expect((await post(`${server.url}/api/orders/${rows[0]!.id}/cancel`, {}, cookie)).status).toBe(200);
+  groq.replies = [plan({ what: 'shift' }), { status: 503 }, { status: 503 }, { status: 503 }];
+  const totals = (await (await request('How many orders were cancelled?')).json()) as CopilotAnswer;
+  expect(totals.parts[0]!.text).toBe('3 orders: 0 delivered (0 late), 1 with a driver, 1 waiting, 1 cancelled; 0 open orders will be late.');
 });

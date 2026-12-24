@@ -3,6 +3,7 @@ import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import type { Bus } from './bus.ts';
 import type { Pool } from './db.ts';
 import { AppError } from './errors.ts';
 import { hashPassword, verifyPassword } from './password.ts';
@@ -51,9 +52,10 @@ export function requireDispatcher(app: FastifyInstance, pool: Pool): void {
   });
 }
 
-export async function registerAuth(app: FastifyInstance, pool: Pool, cookieSecure: boolean): Promise<void> {
+export async function registerAuth(app: FastifyInstance, pool: Pool, bus: Bus, cookieSecure: boolean): Promise<void> {
   await app.register(cookie);
-  await app.register(rateLimit, { global: false });
+  // Counted in Redis, so more backends do not allow more attempts
+  await app.register(rateLimit, { global: false, redis: bus.redis, nameSpace: bus.key('limit:') });
   app.decorateRequest('dispatcher', null);
 
   const cookieOptions = { path: '/', httpOnly: true, sameSite: 'lax', secure: cookieSecure } as const;

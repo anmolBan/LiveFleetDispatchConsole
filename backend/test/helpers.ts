@@ -1,6 +1,6 @@
 import type { AddressInfo } from 'node:net';
 import type { NewDriver, StartMessage, TickMessage, ToSimulator } from '@fleet/shared';
-import type { FastifyInstance } from 'fastify';
+import { Redis } from 'ioredis';
 import { Connection } from '../../simulator/src/connection.ts';
 import { buildApp } from '../src/app.ts';
 import { config } from '../src/config.ts';
@@ -13,10 +13,17 @@ export const tester = { username: 'tester', name: 'Tester', password: 'only-used
 
 export const SIMULATOR_KEY = 'key-for-tests';
 
-export type TestServer = { url: string; simulatorUrl: string; pool: Pool; close: () => Promise<void> };
+export type Backend = { url: string; simulatorUrl: string; close: () => Promise<void> };
+export type TestServer = Backend & {
+  pool: Pool;
+  redis: Redis;
+  redisPrefix: string;
+  /** Another backend for the same data, as behind a load balancer. Close it before the server. */
+  addBackend: () => Promise<Backend>;
+};
 
 /**
- * Starts a real server on its own throwaway database, so tests never touch the demo data.
+ * Starts a real server on its own throwaway database, with its own names in Redis, so tests never touch the demo data.
  * The AI is off unless a stand-in for it is given; tests never call the real one.
  */
 export async function startServer(name: string, groqUrl?: string): Promise<TestServer> {
@@ -34,20 +41,36 @@ export async function startServer(name: string, groqUrl?: string): Promise<TestS
   await seed(pool);
   await addDispatcher(pool, tester);
 
-  const app: FastifyInstance = await buildApp({
-    pool, osrmUrl: config.osrmUrl, simulatorKey: SIMULATOR_KEY, cookieSecure: false,
-    groqKey: groqUrl ? 'key-for-tests' : null, groqUrl: groqUrl ?? '',
-  });
-  await app.listen({ host: '127.0.0.1', port: 0 });
-  const { port } = app.server.address() as AddressInfo;
+  const redis = new Redis(config.redisUrl);
+  const redisPrefix = `${database}:`;
+  const forget = async () => {
+    const keys = await redis.keys(`${redisPrefix}*`);
+    if (keys.length) await redis.del(...keys);
+  };
+  await forget();
+
+  const addBackend = async (): Promise<Backend> => {
+    const app = await buildApp({
+      pool, redisUrl: config.redisUrl, redisPrefix, osrmUrl: config.osrmUrl, simulatorKey: SIMULATOR_KEY, cookieSecure: false,
+      groqKey: groqUrl ? 'key-for-tests' : null, groqUrl: groqUrl ?? '',
+    });
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    const { port } = app.server.address() as AddressInfo;
+    return { url: `http://127.0.0.1:${port}`, simulatorUrl: `ws://127.0.0.1:${port}/simulator`, close: () => app.close() };
+  };
+  const first = await addBackend();
 
   return {
-    url: `http://127.0.0.1:${port}`,
-    simulatorUrl: `ws://127.0.0.1:${port}/simulator`,
+    ...first,
     pool,
+    redis,
+    redisPrefix,
+    addBackend,
     close: async () => {
-      await app.close();
+      await first.close();
       await pool.end();
+      await forget();
+      redis.disconnect();
       await admin.query(`DROP DATABASE ${database} WITH (FORCE)`);
       await admin.end();
     },
@@ -62,7 +85,7 @@ export function post(url: string, body: unknown, cookie = ''): Promise<Response>
   });
 }
 
-export function login(server: TestServer, username: string, password: string): Promise<Response> {
+export function login(server: Pick<Backend, 'url'>, username: string, password: string): Promise<Response> {
   return post(`${server.url}/api/auth/login`, { username, password });
 }
 
@@ -74,7 +97,7 @@ export function sessionCookie(response: Response): string {
 export const START = Date.parse('2026-01-05T09:00:00+05:30');
 
 /** Connects as a simulator and starts a shift with parked drivers, numbered from 1. */
-export async function startShift(server: TestServer, driverCount: number, options: Partial<StartMessage> = {}): Promise<Connection> {
+export async function startShift(server: Pick<Backend, 'simulatorUrl'>, driverCount: number, options: Partial<StartMessage> = {}): Promise<Connection> {
   const drivers: NewDriver[] = Array.from({ length: driverCount }, (_, i) => ({
     id: i + 1,
     name: `Driver ${i + 1}`,

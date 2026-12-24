@@ -37,11 +37,12 @@ export async function changeControl(
     }
     const updated = await tx.query<{ control_epoch: number }>(
       `UPDATE driver_state SET controlled_by = $2, control_epoch = control_epoch + 1, route = NULL
-       WHERE driver_id = $1 RETURNING control_epoch`,
-      [driverId, controller],
+       WHERE driver_id = $1 AND run_id = $3 RETURNING control_epoch`,
+      [driverId, controller, runId],
     );
-    if (job) await saveRoute(tx, driverId, job.legs);
-    return updated.rows[0]!.control_epoch;
+    if (!updated.rows[0]) throw new AppError(404, 'DRIVER_NOT_FOUND', 'This driver is not on this shift');
+    if (job) await saveRoute(tx, runId, driverId, job.legs);
+    return updated.rows[0].control_epoch;
   });
   return { epoch, position: state.position, odometerM: state.odometer_m, work: await readWork(pool, runId, driverId), job };
 }

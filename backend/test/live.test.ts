@@ -1,4 +1,4 @@
-import type { DriverAction, Fix, LiveEvent, LonLat, Snapshot, TickMessage, ToDispatcher } from '@fleet/shared';
+import { distanceM, type DriverAction, type Fix, type Leg, type LiveEvent, type LonLat, type Snapshot, type TickMessage, type ToDispatcher, type ToSimulator } from '@fleet/shared';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { WebSocket } from 'ws';
 import { Connection } from '../../simulator/src/connection.ts';
@@ -29,15 +29,25 @@ async function tick(content: Partial<TickMessage> = {}, seconds = 1) {
   return sendTick(simulator, second, content);
 }
 
+/** Plays seconds until the simulator has heard as many of these messages. They come through Redis, so a moment later. */
+async function hear(type: ToSimulator['type'], count = 1) {
+  const heard: ToSimulator[] = [];
+  await expect.poll(async () => {
+    heard.push(...(await tick()).messages.filter((message) => message.type === type));
+    return heard.length;
+  }).toBe(count);
+  return heard;
+}
+
 async function assign(orderId: number, driverId: number) {
   const response = await post(`${server.url}/api/orders/${orderId}/assign`, { driverId }, cookie);
   return { status: response.status, body: (await response.json()) as { assignmentId: number; code?: string } };
 }
 
 const HERE: LonLat = [77.6, 12.97];
-type Part = { type: 'accept' | 'reject'; assignmentId: number } | { type: 'picked_up' | 'delivered'; orderId: number };
+type Part = { type: 'accept' | 'reject'; assignmentId: number } | { type: 'picked_up' | 'delivered' | 'give_back'; orderId: number };
 const action = (driverId: number, part: Part, actionId: string = crypto.randomUUID()): DriverAction => ({
-  actionId, driverId, at: START + (second + 1) * 1000, position: HERE, ...part,
+  actionId, driverId, at: START + (second + 1) * 1000, position: HERE, odometerM: 0, ...part,
 });
 const fix = (driverId: number, at: number, position: LonLat, accuracyM = 5): Fix => ({
   driverId, at: START + at * 1000, position, accuracyM, heading: 0, speedMps: 0, odometerM: 0,
@@ -64,8 +74,8 @@ test('an order goes from created to delivered', async () => {
   expect(order).toMatchObject({ status: 'created', zoneName: 'East Zone' });
 
   const { body } = await assign(order.id, 1);
+  expect(await hear('offer')).toMatchObject([{ offer: { driverId: 1, orderId: order.id } }]);
   const accepted = await tick({ actions: [action(1, { type: 'accept', assignmentId: body.assignmentId })] });
-  expect(accepted.messages[0]).toMatchObject({ type: 'offer', offer: { driverId: 1, orderId: order.id } });
   expect(accepted.results[0]).toMatchObject({ ok: true, job: { orderId: order.id, legs: [{}, {}] } });
   const afterAccept = await orderNow(order.id);
   expect(afterAccept).toMatchObject({ status: 'assigned', assignmentStatus: 'accepted', driverId: 1 });
@@ -103,6 +113,99 @@ test('a rejected order can be given to someone else', async () => {
   await tick({ actions: [action(1, { type: 'reject', assignmentId: body.assignmentId })] });
   expect(await orderNow(orderId!)).toMatchObject({ status: 'created', driverId: null });
   expect((await assign(orderId!, 1)).status).toBe(201);
+});
+
+const cancel = (orderId: number, as = cookie) => post(`${server.url}/api/orders/${orderId}/cancel`, {}, as);
+
+/** Offers an order to a driver who accepts it at once. */
+async function accept(orderId: number, driverId: number) {
+  const { body } = await assign(orderId, driverId);
+  const { results } = await tick({ actions: [action(driverId, { type: 'accept', assignmentId: body.assignmentId })] });
+  const [result] = results;
+  if (!result?.ok || !result.job) throw new Error('The driver could not accept');
+  return result.job.legs;
+}
+
+test('a dispatcher can cancel an order until it is picked up, and its driver stops', async () => {
+  const [waiting, offered, onTheWay, inVehicle] = await createOrders(server, 'CANCEL-', 4);
+  await assign(offered!, 1);
+  await accept(onTheWay!, 2);
+  await accept(inVehicle!, 3);
+  await tick({ actions: [action(3, { type: 'picked_up', orderId: inVehicle! })] });
+
+  expect((await cancel(waiting!, '')).status).toBe(401);
+  for (const id of [waiting!, offered!, onTheWay!]) {
+    expect((await cancel(id)).status).toBe(200);
+    expect(await orderNow(id)).toMatchObject({ status: 'cancelled', driverId: null, eta: null });
+  }
+  expect(await hear('order_cancelled', 2)).toEqual([
+    { type: 'order_cancelled', driverId: 1, orderId: offered }, { type: 'order_cancelled', driverId: 2, orderId: onTheWay },
+  ]);
+
+  const tooLate = await cancel(inVehicle!);
+  expect([tooLate.status, (await tooLate.json()).code]).toEqual([409, 'ALREADY_PICKED_UP']);
+  expect((await cancel(waiting!)).status).toBe(409);
+  expect((await cancel(999_999)).status).toBe(404);
+
+  // The order is over, but its drivers are free again
+  expect((await assign(onTheWay!, 4)).status).toBe(409);
+  const [next] = await createOrders(server, 'AFTER-', 1);
+  expect((await assign(next!, 2)).status).toBe(201);
+  const late = await tick({ actions: [action(2, { type: 'picked_up', orderId: onTheWay! })] });
+  expect(late.results[0]).toMatchObject({ ok: false, code: 'NOT_YOUR_ORDER' });
+});
+
+test('an order given back waits for another driver, even if the tap is sent twice', async () => {
+  const [orderId] = await createOrders(server, 'RETURN-', 1);
+  await accept(orderId!, 1);
+  const giveBack = action(1, { type: 'give_back', orderId: orderId! });
+  const { results } = await tick({ actions: [giveBack, giveBack] });
+  expect(results).toMatchObject([{ ok: true, job: null }, { ok: true, job: null }]);
+  expect(await orderNow(orderId!)).toMatchObject({ status: 'created', driverId: null, eta: null });
+  await accept(orderId!, 2);
+  await tick({ actions: [action(2, { type: 'picked_up', orderId: orderId! })] });
+  const tooLate = await tick({ actions: [action(2, { type: 'give_back', orderId: orderId! })] });
+  expect(tooLate.results[0]).toMatchObject({ ok: false, code: 'WRONG_STATUS' });
+});
+
+test('cancelling while the driver accepts ends in one clear result', async () => {
+  for (const id of await createOrders(server, 'RACE-', 15)) {
+    const { body } = await assign(id, 1);
+    const [response, { results }] = await Promise.all([
+      cancel(id), tick({ actions: [action(1, { type: 'accept', assignmentId: body.assignmentId })] }),
+    ]);
+    expect(response.status).toBe(200); // cancelling works before and after accepting
+    if (!results[0]!.ok) expect(results[0]).toMatchObject({ code: 'OFFER_CLOSED' });
+    expect(await orderNow(id)).toMatchObject({ status: 'cancelled', driverId: null });
+  }
+});
+
+test('the arrival time follows how far the driver has really come', async () => {
+  const [orderId] = await createOrders(server, 'ETA-', 1);
+  const [toPickup, toDropoff] = await accept(orderId!, 1);
+  const eta = async () => Date.parse((await orderNow(orderId!)).eta!);
+  const drive = (metres: number, seconds: number) => {
+    const at = START + (second + seconds) * 1000;
+    return tick({ fixes: [{ ...fix(1, 0, HERE), at, odometerM: metres }] }, seconds);
+  };
+  const length = (leg: Leg) => leg.points.slice(1).reduce((sum, point, i) => sum + distanceM(leg.points[i]!, point), 0);
+  const planned = await eta();
+
+  await drive(0, 300); // five minutes in a jam
+  expect(await eta() - planned).toBe(300_000);
+  await drive(length(toPickup!), 10); // at the pickup, earlier than it looked in the jam
+  await drive(length(toPickup!), 10);
+  expect(await eta()).toBeLessThanOrEqual(planned + 300_000);
+
+  // Ten minutes later the driver still waits there, so the whole way to the drop-off is still ahead
+  await drive(length(toPickup!), 600);
+  const wayLeft = toDropoff!.seconds.at(-1)! * 1000;
+  expect(Math.abs((await eta()) - (START + second * 1000 + wayLeft))).toBeLessThan(30_000);
+
+  // Small differences are not worth an event
+  const { lastSeq } = await snapshot();
+  await drive(length(toPickup!), 10);
+  expect((await snapshot()).lastSeq).toBe(lastSeq);
 });
 
 test('sending the same action twice counts once, and other drivers cannot use it', async () => {

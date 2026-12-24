@@ -44,7 +44,23 @@
 - **Options:** MQTT with Mosquitto, or WebSockets into the backend.
 - **Chosen:** WebSockets.
 - **Why:** MQTT can redeliver messages, but we would still need our own event numbers and "saved" confirmations.
-- **Trade-off:** no ready-made broker to spread load over several backends.
+- **Trade-off:** WebSockets alone do not connect several backends. Redis does that, see the next section.
+
+## Redis carries work and news between backends
+- **Options:** one backend only, PostgreSQL's own notifications, or Redis.
+- **Chosen:** Redis, with two backends by default. The simulator, a dispatcher and a driver can each be connected to a different one.
+- **One backend plays the shift**, the one the simulator reached. All others put work for it in a queue: offers, cancelled orders,
+  incidents and messages from driver apps. It handles them one at a time, in order.
+- **Why only one:** each simulated second must be finished before the next. Two backends playing the same shift would have to
+  agree on every step, which costs more than it brings.
+- **Nothing important lives only in Redis.** Orders and events are saved in PostgreSQL first, so Redis keeps nothing on disk. After a
+  lost connection the backends read missed events from the database, and driver apps send unconfirmed taps again.
+- **If that backend dies,** the simulator reconnects to the other one. Measured once: 3.2 seconds until the new shift ran.
+- Login attempts are counted in Redis too, so two backends do not allow twice as many.
+- **Measured:** passing positions through Redis adds roughly 15 ms to the map delay with 4,000 drivers, and no measurable work.
+- **Trade-off:** one more service that must run. Without Redis, logging in and live updates stop until it is back. The shift itself carries on.
+- **Trade-off:** a second backend adds safety and room for more people, not more drivers: one backend still saves all GPS readings.
+- **Trade-off:** a shift is not resumed after a failure, it starts again. The simulator keeps its own state only in memory.
 
 ## The simulator owns the clock
 - **Options:** real time everywhere, or a simulated clock.
@@ -65,6 +81,21 @@
 ## Orders created by hand are assigned by hand
 - **Chosen:** automatic assignment skips them, so the dispatcher who created one can choose the driver.
 - **Trade-off:** nobody gets the order if the dispatcher forgets it. It stays among the first in the list until then.
+
+## Cancelling means different things for dispatchers and drivers
+- **Dispatcher:** the order is cancelled for good. **Driver:** the order goes back to "New", because the customer still wants it.
+- Both work only until pickup. After that the driver holds the parcel, and it would have to be returned, which this app does not cover.
+- A driver who cancelled an order is not asked for it again for 10 minutes. The dispatcher can still choose them by hand.
+- If a cancel and an accept or pickup happen at the same moment, both lock the order first, so one of them wins and the other is told.
+- **Trade-off:** drivers can cancel as often as they like. Every time is in the event log, but nothing limits it.
+
+## Arrival times follow the drive
+- **Options:** keep the time calculated at accepting, ask the road server again every few seconds, or measure progress on the known route.
+- **Chosen:** progress on the known route, by distance driven, checked every 10 simulated seconds.
+- **Why:** it needs no extra route requests, and noise in the GPS position does not make the time jump.
+- It is saved and shown only when it moves by 30 seconds or more. Otherwise every page would get constant tiny changes.
+- A driver who stands at a stop keeps the planned time until it can no longer be reached. From then on it moves back.
+- **Trade-off:** a driver who leaves the route is not given a new one, so the time is less exact for them.
 
 ## PostgreSQL's JIT is off
 - The planner thinks geometry functions are expensive, so it compiled small queries before running them.
@@ -157,7 +188,7 @@
 - **Trade-off:** it can only answer what the lookups cover, and says so otherwise. A sentence can also still combine
   correct facts wrongly, which is why the data is shown.
 - Driver names are replaced by numbers such as D12 before anything is sent to the AI, and put back afterwards.
-- "Late" uses the arrival time calculated when the driver accepted or picked up the order. If that time has passed, the current time counts.
+- "Late" uses the current arrival time, which follows the drive. If that time has passed, the current time counts.
 - Ready-made questions need no AI, so a demonstration never depends on the free limit.
 
 ## Voice notes: two AI steps, and our code decides what they mean
@@ -175,7 +206,7 @@
   order whose remaining route passes within 300 to 1500 m. A breakdown or a customer problem delays only that driver.
 - **Places:** if the driver names a known place more than 2.5 km away, the incident is there. Otherwise the GPS position is more exact.
 - **Two reports, one jam:** the longest delay counts. They are not added up.
-- The delay is stored next to the ETA, so solving the incident gives exactly the old ETA back.
+- The delay is stored next to the ETA, so solving the incident takes exactly that delay off again.
 - It is checked again every 10 simulated seconds. Once a driver is past the incident, their delay disappears.
 - An incident ends when the dispatcher clicks "Solved", or by itself after an hour or its own delay, whichever is longer.
 - **Trade-off:** drivers are not sent around the incident, and the simulated cars do not slow down. Only the expected arrival changes.

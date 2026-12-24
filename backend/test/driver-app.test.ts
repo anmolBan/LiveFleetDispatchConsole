@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'vitest
 import type { Connection } from '../../simulator/src/connection.ts';
 import { DriverSession, type DriverView } from '../../web/lib/driver-session.ts';
 import { assignOrder } from '../src/assign.ts';
+import { cancelOrder } from '../src/orders.ts';
 import { createOrders, sendTick, START, startServer, startShift, type TestServer } from './helpers.ts';
 
 let server: TestServer;
@@ -129,7 +130,7 @@ test('the simulator cannot move or answer for a driver that a person controls', 
   const app = await open(1);
   const [id] = await createOrders(server, 'IGNORED-', 1);
   const { assignmentId } = await assign(id!, 1);
-  const accept = { type: 'accept', assignmentId, actionId: crypto.randomUUID(), driverId: 1, at: START, position: [77.6, 12.97] };
+  const accept = { type: 'accept', assignmentId, actionId: crypto.randomUUID(), driverId: 1, at: START, position: [77.6, 12.97], odometerM: 0 };
   const { messages, results } = await tick(1, { fixes: [simulatedFix(1), simulatedFix(2)], actions: [accept] });
 
   expect(messages[0]).toEqual({ type: 'taken_over', driverId: 1 });
@@ -164,6 +165,39 @@ test('a released driver goes back to the simulator with its order', async () => 
   expect((await driver(1)).odometer_m).toBe(odometer_m);
   await tick(1, { fixes: [simulatedFix(1)] });
   expect((await driver(1)).odometer_m).toBe(999);
+});
+
+test('a driver who gives an order back stops, and someone else can take it', async () => {
+  const app = await open(1);
+  const [id] = await createOrders(server, 'GIVE-', 1);
+  await assign(id!, 1);
+  await tick();
+  await expect.poll(() => app.view.work?.order.id).toBe(id);
+  app.session.giveBack(); // not accepted yet, so there is nothing to give back
+  expect(app.view.work?.order.id).toBe(id);
+  app.session.accept();
+  await expect.poll(() => app.view.route.length).toBeGreaterThan(0);
+
+  app.session.giveBack();
+  expect(app.view).toMatchObject({ work: null, route: [], notice: 'You gave GIVE-1 back. Another driver will get it.' });
+  await expect.poll(() => order(id!)).toMatchObject({ status: 'created', assignment: 'cancelled' });
+  await assign(id!, 2);
+  await tick();
+  await expect.poll(() => app.view.now).toBe(START + 2000);
+  expect(app.view.work).toBe(null);
+});
+
+test('a driver app stops when a dispatcher cancels its order', async () => {
+  const app = await open(1);
+  const [id] = await createOrders(server, 'STOP-', 1);
+  await assign(id!, 1);
+  await tick();
+  await expect.poll(() => app.view.work?.order.id).toBe(id);
+  app.session.accept();
+  await expect.poll(() => app.view.route.length).toBeGreaterThan(0);
+  await cancelOrder(server.pool, id!, 1);
+  await tick();
+  await expect.poll(() => app.view).toMatchObject({ work: null, route: [], notice: 'STOP-1 was cancelled.' });
 });
 
 test('the newest tab wins, and the older one stops', async () => {

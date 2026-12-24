@@ -14,7 +14,7 @@ const MAX_ROWS = 25;
 export const lookup = z.object({
   what: z.enum(['orders', 'drivers', 'zones', 'shift', 'best_drivers', 'incidents']),
   zone: z.string().nullable(),
-  orderStatus: z.enum(['open', 'waiting', 'driver_asked', 'driver_on_the_way', 'picked_up', 'delivered']).nullable(),
+  orderStatus: z.enum(['open', 'waiting', 'driver_asked', 'driver_on_the_way', 'picked_up', 'delivered', 'cancelled']).nullable(),
   driverStatus: z.enum(['free', 'busy', 'no_signal']).nullable(),
   punctuality: z.enum(['late', 'on_time']).nullable(),
   dueWithinMinutes: z.int().nullable(),
@@ -75,13 +75,13 @@ type Order = {
   delay_s: number;
 };
 
-type OrderState = NonNullable<Lookup['orderStatus']> | 'cancelled';
+type OrderState = NonNullable<Lookup['orderStatus']>;
 
 async function readOrders(pool: Pool): Promise<Order[]> {
   const { rows } = await pool.query<Order>(
     `SELECT o.code, o.status, coalesce(a.status = 'offered', false) AS offered, coalesce(z.name, 'Outside zones') AS zone,
             o.pickup_name AS pickup, o.dropoff_name AS dropoff, a.driver_id, o.created_at, o.deadline, o.eta, o.delivered_at, o.delay_s,
-            (SELECT count(*) FROM assignments x WHERE x.order_id = o.id AND x.status IN ('rejected', 'expired')) AS not_taken
+            (SELECT count(*) FROM assignments x WHERE x.order_id = o.id AND x.status IN ('rejected', 'expired', 'cancelled')) AS not_taken
      FROM orders o JOIN current_run r ON r.id = o.run_id
      LEFT JOIN zones z ON z.id = o.zone_id
      LEFT JOIN assignments a ON a.order_id = o.id AND a.status IN ('offered', 'accepted', 'completed')
@@ -103,6 +103,7 @@ const STATE_TEXT: Record<OrderState, string> = {
 
 /** Minutes after the deadline, negative when early. Null while nobody can know: no driver has accepted and there is time left. */
 function minutesLate(order: Order, now: Date): number | null {
+  if (order.status === 'cancelled') return null;
   if (order.delivered_at) return minutes(order.deadline, order.delivered_at);
   // An arrival time that has already passed means the driver is behind schedule
   const expected = order.eta && order.eta > now ? order.eta : now;
@@ -112,6 +113,7 @@ function minutesLate(order: Order, now: Date): number | null {
 
 /** "late" or "on time" in minutes, named so that the AI cannot mix up the sign. */
 function punctuality(order: Order, now: Date): Record<string, unknown> {
+  if (order.status === 'cancelled') return {};
   const late = minutesLate(order, now);
   if (order.status === 'delivered') return late! > 0 ? { deliveredLateByMinutes: late } : { deliveredOnTime: true };
   const left = minutes(now, order.deadline);
@@ -124,6 +126,7 @@ function punctuality(order: Order, now: Date): Record<string, unknown> {
 }
 
 function lateText(order: Order, now: Date): string {
+  if (order.status === 'cancelled') return 'cancelled';
   const late = minutesLate(order, now);
   if (order.status === 'delivered') return late! > 0 ? `delivered ${late} min late` : 'delivered on time';
   if (late === null) return `due in ${minutes(now, order.deadline)} min`;
@@ -207,7 +210,7 @@ async function findDrivers(pool: Pool, now: Date, names: Map<number, string>, qu
      GROUP BY d.id, d.vehicle, s.driver_id, r.id, r.sim_now
      ORDER BY d.id`,
   );
-  const current = new Map((await readOrders(pool)).filter((order) => order.status !== 'delivered').map((order) => [order.driver_id, order]));
+  const current = new Map((await readOrders(pool)).filter((order) => order.status === 'assigned' || order.status === 'picked_up').map((order) => [order.driver_id, order]));
 
   const late = (driver: Driver) => {
     const order = current.get(driver.id);
@@ -280,12 +283,13 @@ async function shiftTotals(pool: Pool, now: Date): Promise<Found> {
     time: clockTime(now), ordersSoFar: orders.length,
     delivered: count((order) => order.status === 'delivered'),
     deliveredLate: count((order) => order.status === 'delivered' && isLate(order)),
+    cancelled: count((order) => order.status === 'cancelled'),
     waitingForDriver: count((order) => order.status === 'created'),
     withDriver: count((order) => order.status === 'assigned' || order.status === 'picked_up'),
     openAndWillBeLate: count((order) => order.status !== 'delivered' && isLate(order)),
   };
   const text = `${facts.ordersSoFar} orders: ${facts.delivered} delivered (${facts.deliveredLate} late), ${facts.withDriver} with a driver, ` +
-    `${facts.waitingForDriver} waiting; ${facts.openAndWillBeLate} open orders will be late`;
+    `${facts.waitingForDriver} waiting${facts.cancelled ? `, ${facts.cancelled} cancelled` : ''}; ${facts.openAndWillBeLate} open orders will be late`;
   return found(['This shift'], [{ facts, driverId: null, text }]);
 }
 

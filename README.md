@@ -13,6 +13,9 @@ A real-time dispatch system: drivers stream their location, dispatchers assign o
 | Live map with routes and 30-minute trails | Done |
 | 30-second accept timer | Done |
 | Driver app: take over a driver, accept or reject, pick up, deliver | Done |
+| Cancelling an order, as dispatcher or driver | Done |
+| Arrival times that follow the drive | Done |
+| Two backends that share work through a Redis queue | Done |
 | Creating orders in the app | Done |
 | Drivers and orders per zone | Done |
 | AI: best three drivers for an order, with reasons | Done |
@@ -37,7 +40,7 @@ minutes, because it downloads the tools and prepares the road network.
 Open http://localhost:3000. Two demo dispatchers are created for you; their logins are in
 [backend/seed/dispatchers.json](backend/seed/dispatchers.json).
 
-The database is on port 5433, so it does not clash with a PostgreSQL you already run.
+The database is on port 5433 and Redis on port 6380, so they do not clash with ones you already run.
 To change ports, copy `.env.example` to `.env`.
 
 **AI key (optional).** Create a free key at https://console.groq.com and put it in a file named `.env` in this folder,
@@ -95,6 +98,18 @@ ignore offers, lose signal, or report a wrong position. To go back to the standa
 2. Pick a driver under a new order. It changes to "Waiting for driver", then "Driver on the way".
 3. If the driver rejects it or does not answer within 30 simulated seconds, it becomes "New" again.
 
+**Cancel an order**
+1. Run `docker compose run --rm simulator quick-check --policy manual --speed 2` and assign an order.
+2. As dispatcher: click "Cancel order" under it, then "Yes, cancel it". The order is cancelled for good, and its driver is
+   free again. This works until the parcel is picked up.
+3. As driver: open the driver app (see "Drive as one of the drivers"), accept an order, then tap "Cancel this order".
+   The order becomes "New" again, so another driver can take it. This also works only before pickup.
+
+**Arrival times that follow the drive**
+1. Run `docker compose run --rm simulator quick-check --policy manual --speed 4`, open a driver app and accept an order.
+2. When you arrive at the pickup, do not tap "Picked up". On the dispatcher page the ETA starts to move back,
+   and turns into "late" once it passes the deadline.
+
 **Create an order**
 1. Click "New order". Choose the pickup and drop-off from the list, or choose "Choose on the map" and click a point.
 2. Set how many minutes the driver has, and create it. It appears first in the list, named MAN-001 and so on.
@@ -122,7 +137,7 @@ ignore offers, lose signal, or report a wrong position. To go back to the standa
    "There is an accident near Koramangala, about twenty five minutes." Click "Stop and send". Hindi, Kannada and other languages work too.
 3. On the dispatcher page the incident appears at the top right with the driver's words, the delay, and every order that now arrives later.
    The red circle on the map shows how far it reaches. Orders of other drivers whose route passes the circle are delayed as well.
-4. Click "Solved". The arrival times go back.
+4. Click "Solved". The extra delay is taken off the arrival times again.
 5. Without a microphone or an AI key, type the message instead. Without AI, only plain English words such as "accident" or "puncture" are understood.
 
 Browsers allow the microphone only on `localhost` or over https. A phone that opens this page by IP address can type, but not record.
@@ -167,8 +182,14 @@ The page removes a driver from the list as soon as someone assigns them, so this
 The automated test below sends 20 requests at the same moment instead.
 
 **Reconnect**
-1. Run `docker compose restart backend` while the page is open.
+1. Run `docker compose restart backend` while the page is open. This restarts both backends.
 2. The header shows "Reconnecting…" and recovers by itself. The simulator starts a new shift.
+
+**One of two backends fails**
+1. With the page open, run `docker kill fleet-dispatch-backend-1`. If the shift simply continues, the other one was playing it:
+   start this one again with `docker compose up -d`, then run `docker kill fleet-dispatch-backend-2`.
+2. The remaining backend takes over within seconds, and open pages recover by themselves. The shift starts again from the beginning.
+3. Bring the second backend back with `docker compose up -d`.
 
 **Add a dispatcher** (the password needs at least 10 characters)
 
@@ -178,11 +199,11 @@ docker compose exec backend npm run dispatcher:add -- maya "Maya"
 
 ## Tests
 
-You need Node 24 and the database running.
+You need Node 24, and the database, Redis and the road server running.
 
 ```
 npm ci
-docker compose up -d --wait db osrm
+docker compose up -d --wait db osrm redis
 npm test
 npm run typecheck
 ```
@@ -191,7 +212,9 @@ Tests create their own temporary databases and never touch the demo data. They i
 assignment requests for one driver, checking that exactly one succeeds
 ([backend/test/assign.test.ts](backend/test/assign.test.ts)). Another test plays one scenario twice and checks that
 every event and GPS reading is identical. The driver app is tested with its real connection code, including two open
-tabs, a connection lost in the middle of a tap, and handing a driver over in the middle of an order. A stand-in replaces
+tabs, a connection lost in the middle of a tap, and handing a driver over in the middle of an order. Other tests run two
+backends, stop the one that plays the shift, and cut every connection to Redis
+([backend/test/backends.test.ts](backend/test/backends.test.ts)). A stand-in replaces
 the AI, so tests need no key and use none of the free limit.
 
 ## Measured results
@@ -200,8 +223,8 @@ Measured on Windows 11 with Docker Desktop (8 CPUs, 8 GB memory for Docker), 50 
 
 | Speed | GPS to dispatcher, 95% within | Slowest |
 |---|---|---|
-| 1x | 2 ms | 4 ms |
-| 20x | 50 ms | 54 ms |
+| 1x | 3 ms | 4 ms |
+| 20x | 48 ms | 52 ms |
 
 Markers then glide to the new position until the next reading, for at most 1 second. The header shows the total,
 about 1.0 s at normal speed. To measure it yourself while a shift is running:
@@ -212,25 +235,29 @@ docker compose run --rm --entrypoint node simulator src/latency.ts
 
 ### How many drivers until something breaks
 
-**It holds 5,063 drivers and breaks with 6,750. Saving GPS readings in the database breaks first.**
+**It holds 6,750 drivers and breaks with 9,000. Saving GPS readings in the database takes the largest part of the time.**
 
 Every driver sends its GPS once a second, at normal speed. "Broken" means that the work for one second takes longer than a
-second, or that 5% of map updates need more than the 2 seconds allowed. Same computer as above, plugged in:
+second, or that 5% of map updates need more than the 2 seconds allowed. Same computer as above, plugged in, with a new database
+and two backends:
 
 | Drivers | Measured for | Work per second | Of that, saving GPS | Map delay, 95% within | Result |
 |---|---|---|---|---|---|
-| 1,000 | 20 s | 105 ms | 34 ms | 1.0 s | Works |
-| 2,000 | 20 s | 143 ms | 61 ms | 1.0 s | Works |
-| 4,000 | 20 s | 236 ms | 122 ms | 1.2 s | Works |
-| 5,063 | 2 min | 677 ms | 336 ms | 1.9 s | **Works** |
-| 6,750 | 111 s | 1085 ms | 527 ms | 2.9 s | **Too slow** |
-| 8,000 | 20 s | 475 ms | 266 ms | 1.1 s | Works only for a short time |
-| 12,000 | 12 s | 1689 ms | 871 ms | 4.8 s | Too slow |
+| 1,000 | 20 s | 113 ms | 35 ms | 1.0 s | Works |
+| 2,000 | 20 s | 443 ms | 152 ms | 1.7 s | Works at the second try |
+| 4,000 | 20 s | 439 ms | 208 ms | 2.0 s | Works |
+| 6,750 | 2 min | 358 ms | 183 ms | 1.1 s | **Works** |
+| 8,000 | 20 s | 467 ms | 253 ms | 1.1 s | Works only for a short time |
+| 9,000 | 2 min | 660 ms | 368 ms | 2.0 s | **Too slow** (just above the limit) |
+| 12,000 | 17 s | 1182 ms | 644 ms | 2.7 s | Too slow, twice |
 
-- **Why the database:** every reading is stored forever and also moves the driver. After about a minute the disk falls behind.
-  With 8,000 drivers, single saves then waited more than 5 seconds for it.
-- Short tries alone gave 8,000 and 10,000 drivers on two occasions. Only the two-minute number is reliable, and it still
-  varies with what else the computer is doing. On battery, even 4,000 drivers were too slow.
+- **The number depends heavily on the computer.** An earlier run, before Redis and the second backend, held 5,063. Another run held only
+  2,250, while the computer was short of memory and Windows kept moving memory to the disk. In the run above, 2,000 drivers failed
+  once for a moment, although 6,750 worked for two minutes.
+- **Redis is not what limits it.** Measured with 4,000 drivers, four times with each version, one after the other: 221 to 273 ms of work per
+  second without Redis, 221 to 254 ms with it. The map delay grew by roughly 15 ms.
+- **Why the database:** every reading is stored forever and also moves the driver. After a while the disk falls behind.
+  Only the two-minute number is reliable.
 - **The browser does not break first**, it only gets less smooth. The markers are redrawn about 10 times a second with 2,000 drivers,
   7 times with 4,000 and 3 times with 8,000. This was measured by hand, on battery.
 - **Not covered:** all readings of one second arrive in one message, so this does not test thousands of separate phone
@@ -266,7 +293,7 @@ drivers always accept and stops always take a minute, so luck in those does not 
 ## Development
 
 ```
-docker compose up -d --wait db osrm
+docker compose up -d --wait db osrm redis
 npm run dev --workspace backend
 npm run dev --workspace web
 npm start --workspace simulator -- normal-shift
