@@ -20,7 +20,8 @@ A real-time dispatch system: drivers stream their location, dispatchers assign o
 | AI: copilot that answers questions from live data | Done |
 | AI: voice notes become incidents that change arrival times | Done |
 | Dispatcher reconnects without missing events | Done |
-| Driver offline sync, scale test | Not started |
+| Scale test: more drivers until something breaks | Done |
+| Driver offline sync | Not started |
 
 ## Start
 
@@ -65,6 +66,7 @@ docker compose run --rm simulator normal-shift --speed 10
 | `normal-shift` | 8 hours, 50 drivers, 240 orders |
 | `quick-check` | 32 minutes, 8 drivers, 14 orders |
 | `comparison` | 10 drivers, 40 orders in 90 minutes; used by `compare` below |
+| `scale-test` | Adds drivers until something breaks; see below |
 
 | Option | Meaning |
 |---|---|
@@ -133,6 +135,15 @@ Browsers allow the microphone only on `localhost` or over https. A phone that op
 4. Driver pages cannot take over a driver meanwhile. Please also do not assign orders by hand until it has finished.
 5. Bring back the normal shift with `docker compose up -d simulator`.
 
+**Scale test** (10 to 15 minutes)
+1. Plug in a laptop and close other programs. On battery the number is much lower.
+2. Run `docker compose run --rm simulator scale-test`. It doubles the number of drivers until something breaks, lowers it until
+   the system holds it for two minutes, and prints what broke first.
+3. To see many drivers on the map, run `docker compose run --rm simulator normal-shift --drivers 2000` and open the dispatcher page.
+4. Bring back the normal shift with `docker compose up -d simulator`.
+
+Each scale test leaves several hundred MB of GPS history in the database. `docker compose down -v` removes it together with all other data.
+
 **Zones**
 1. The table shows the free and busy drivers in each zone, and the waiting and active orders going to it.
    Waiting turns red when a zone has more waiting orders than free drivers.
@@ -198,6 +209,32 @@ about 1.0 s at normal speed. To measure it yourself while a shift is running:
 ```
 docker compose run --rm --entrypoint node simulator src/latency.ts
 ```
+
+### How many drivers until something breaks
+
+**It holds 5,063 drivers and breaks with 6,750. Saving GPS readings in the database breaks first.**
+
+Every driver sends its GPS once a second, at normal speed. "Broken" means that the work for one second takes longer than a
+second, or that 5% of map updates need more than the 2 seconds allowed. Same computer as above, plugged in:
+
+| Drivers | Measured for | Work per second | Of that, saving GPS | Map delay, 95% within | Result |
+|---|---|---|---|---|---|
+| 1,000 | 20 s | 105 ms | 34 ms | 1.0 s | Works |
+| 2,000 | 20 s | 143 ms | 61 ms | 1.0 s | Works |
+| 4,000 | 20 s | 236 ms | 122 ms | 1.2 s | Works |
+| 5,063 | 2 min | 677 ms | 336 ms | 1.9 s | **Works** |
+| 6,750 | 111 s | 1085 ms | 527 ms | 2.9 s | **Too slow** |
+| 8,000 | 20 s | 475 ms | 266 ms | 1.1 s | Works only for a short time |
+| 12,000 | 12 s | 1689 ms | 871 ms | 4.8 s | Too slow |
+
+- **Why the database:** every reading is stored forever and also moves the driver. After about a minute the disk falls behind.
+  With 8,000 drivers, single saves then waited more than 5 seconds for it.
+- Short tries alone gave 8,000 and 10,000 drivers on two occasions. Only the two-minute number is reliable, and it still
+  varies with what else the computer is doing. On battery, even 4,000 drivers were too slow.
+- **The browser does not break first**, it only gets less smooth. The markers are redrawn about 10 times a second with 2,000 drivers,
+  7 times with 4,000 and 3 times with 8,000. This was measured by hand, on battery.
+- **Not covered:** all readings of one second arrive in one message, so this does not test thousands of separate phone
+  connections. The simulator runs on the same computer and takes part of its power.
 
 ### AI suggestions against the nearest-driver rule
 

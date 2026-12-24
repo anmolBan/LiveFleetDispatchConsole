@@ -50,7 +50,7 @@
 - **Options:** real time everywhere, or a simulated clock.
 - **Chosen:** each simulated second is one message, and the next starts only after the backend confirms it.
 - **Why:** outcomes do not depend on computer speed, so a scenario repeats exactly, and slow AI answers will not distort the comparison.
-- **Trade-off:** a slow backend slows the shift down instead of falling behind. The scale test has to report that.
+- **Trade-off:** a slow backend slows the shift down instead of falling behind. The scale test therefore measures the work per second.
 - All readings of one second travel in one message, so this does not test thousands of separate phone connections.
 - If the backend restarts, the simulator starts a new shift instead of resuming.
 
@@ -180,3 +180,20 @@
 - An incident ends when the dispatcher clicks "Solved", or by itself after an hour or its own delay, whichever is longer.
 - **Trade-off:** drivers are not sent around the incident, and the simulated cars do not slow down. Only the expected arrival changes.
 - **Trade-off:** only the 12 well-known places of this city are recognised by name.
+
+## What counts as "broken" in the scale test
+- **Options:** wait for a crash, or set a limit that a dispatcher would notice.
+- **Chosen:** a limit. Drivers send GPS every second, so the work for one second must fit into one second, or real phones would
+  fall further behind every second. The map must also follow within 2 seconds, as the brief asks.
+- The backend reports how long it spent on each part, so the test can show what broke first instead of guessing.
+- **A number must hold for two minutes.** The first version measured only 20 seconds and reported 8,000 and 10,000 drivers.
+  With 8,000 the disk fell behind after about a minute, so that number was wrong.
+- **Trade-off:** the result depends on the computer and changes a little from run to run.
+
+## What the scale test changed
+- **Statistics after a new shift:** PostgreSQL still thought the driver table was nearly empty and compared every reading with
+  every driver. The first save took 22 seconds with 8,000 drivers. Refreshing the statistics at the start fixed it.
+- **Setting off:** at most 25 idle drivers per second start a new drive. Before, thousands of routes arrived in the first
+  second in one message, which is not how a real fleet behaves.
+- **Not done:** the limit is far above the 50 drivers of a normal shift. To go further, the GPS history would be written
+  separately from the live positions, in larger batches, and old history would be deleted.

@@ -18,7 +18,7 @@ export async function compare(
   for (let shift = 0; shift < shifts; shift++) {
     const seed = scenario.seed + shift;
     for (const policy of policies) {
-      const summary = await runScenario({ ...scenario, seed, policy }, { ...connection, unlimited: true, comparison: true });
+      const summary = await runScenario({ ...scenario, seed, policy }, { ...connection, unlimited: true, stopWhenDelivered: true, simulatedOnly: true });
       results.get(policy)!.push(summary);
       const { ai, formula, noChoice } = summary.choices;
       console.log(

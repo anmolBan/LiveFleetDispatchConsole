@@ -1,8 +1,8 @@
 import type { DriverAction, Fix, LiveEvent, LonLat, Snapshot, TickMessage, ToDispatcher } from '@fleet/shared';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
 import { WebSocket } from 'ws';
-import type { Connection } from '../../simulator/src/connection.ts';
-import { createOrders, login, post, sendTick, sessionCookie, START, startServer, startShift, tester, type TestServer } from './helpers.ts';
+import { Connection } from '../../simulator/src/connection.ts';
+import { createOrders, login, post, sendTick, sessionCookie, SIMULATOR_KEY, START, startServer, startShift, tester, type TestServer } from './helpers.ts';
 
 let server: TestServer;
 let simulator: Connection;
@@ -162,6 +162,27 @@ test('bad GPS readings are kept but never shown', async () => {
   const track = await (await fetch(`${server.url}/api/drivers/1/track`, { headers: { cookie } })).json();
   expect(track).toEqual({ route: [], trail: [good, [77.6002, 12.97]] });
   live.socket.terminate();
+});
+
+test('a new simulator hears nothing from the shift it replaces', async () => {
+  const old = await startShift(server, 5, { policy: 'nearest' });
+  const order = { code: 'LATE', pickup: HERE, pickupName: 'A', dropoff: HERE, dropoffName: 'B', deadline: START + 3_600_000 };
+  const tx = await server.pool.connect();
+  await tx.query('BEGIN; LOCK TABLE assignments IN EXCLUSIVE MODE'); // the old shift gets stuck while it offers the order
+  old.send({ type: 'tick', tick: 1, now: START + 1000, sentAt: Date.now(), fixes: [], actions: [], routes: [], orders: [order] });
+  const stuck = `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+  await expect.poll(async () => (await server.pool.query(stuck)).rowCount).toBe(1);
+
+  const opening = Connection.open(server.simulatorUrl, SIMULATOR_KEY);
+  await expect(old.receive()).rejects.toThrow('another simulation was started');
+  simulator = await opening;
+  simulator.send({
+    type: 'start', scenario: 'test', policy: 'manual', seed: 1, speed: 1, now: START, allowDriverApps: true,
+    drivers: [{ id: 1, name: 'Driver 1', vehicle: 'bike', position: HERE }],
+  });
+  await tx.query('COMMIT');
+  tx.release();
+  expect((await simulator.receive()).type).toBe('started');
 });
 
 test('live connections need a login or the simulator key', async () => {

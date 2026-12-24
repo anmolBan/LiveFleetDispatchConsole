@@ -3,12 +3,14 @@ import type { Policy } from '@fleet/shared';
 import { compare } from './compare.ts';
 import { ReplacedError } from './connection.ts';
 import { runScenario } from './run.ts';
+import { scaleTest } from './scale.ts';
 import { loadScenario } from './scenario.ts';
 
 const POLICIES: Policy[] = ['manual', 'nearest', 'score', 'ai'];
 
 const HELP = `Usage: npm start -- <scenario> [options]
        npm start -- compare [--shifts <n>] [--without-ai]
+       npm start -- scale-test [--drivers <n>]
 
 Scenarios are the files in simulator/scenarios, without ".json".
 
@@ -21,7 +23,11 @@ Scenarios are the files in simulator/scenarios, without ".json".
 compare plays the same orders once per policy and prints the results side by side.
 
   --shifts <n>        compare on this many different shifts instead of one
-  --without-ai        leave the AI out, for example to compare many shifts`;
+  --without-ai        leave the AI out, for example to compare many shifts
+
+scale-test adds drivers until something breaks, and prints the number and what broke first.
+
+  --drivers <n>       start with this many`;
 
 function positiveNumber(name: string, value: string): number {
   const number = Number(value);
@@ -65,6 +71,11 @@ try {
   if (name === 'compare') {
     const shifts = values.shifts ? Math.round(positiveNumber('shifts', values.shifts)) : 1;
     await compare(scenario, connection, values['without-ai'] ? ['nearest', 'score'] : ['nearest', 'score', 'ai'], shifts);
+    process.exit();
+  }
+
+  if (name === 'scale-test') {
+    await scaleTest(scenario, process.env.BACKEND_URL ?? 'http://127.0.0.1:4000', connection);
     process.exit();
   }
 

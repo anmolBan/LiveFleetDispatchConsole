@@ -218,7 +218,7 @@ test('the app follows to a new shift, and waits when its driver is missing', asy
 test('an open driver app stays out of a comparison and returns afterwards', async () => {
   const app = await open(1);
   await newShift({ allowDriverApps: false });
-  await expect.poll(() => app.view).toMatchObject({ connection: 'waiting', reason: 'A comparison is running, so nobody can drive now' });
+  await expect.poll(() => app.view).toMatchObject({ connection: 'waiting', reason: 'A measurement is running, so nobody can drive now' });
   await tick();
   expect((await driver(1)).controlled_by).toBe('simulator');
   await newShift();

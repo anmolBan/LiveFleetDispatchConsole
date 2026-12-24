@@ -1,6 +1,6 @@
 import {
-  DRIVER_CLOSED, type ActionResult, type Control, type DriverAction, type DriverUpdate, type Fix, type FromSimulator, type Incident,
-  type LivePosition, type Offer, type RunSummary, type StartMessage, type TickMessage, type ToDriver, type ToSimulator,
+  DRIVER_CLOSED, type ActionResult, type BackendTook, type Control, type DriverAction, type DriverUpdate, type Fix, type FromSimulator,
+  type Incident, type LivePosition, type Offer, type RunSummary, type StartMessage, type TickMessage, type ToDriver, type ToSimulator,
 } from '@fleet/shared';
 import type { WebSocket } from 'ws';
 import { AiUnavailable, type Ai } from './ai.ts';
@@ -25,6 +25,8 @@ export type DriverNote = { actionId: string } & ({ text: string } | { audio: Buf
 
 type Run = {
   id: number;
+  /** Not always the newest simulator: another one can connect while this run finishes its last second. */
+  simulator: WebSocket;
   policy: StartMessage['policy'];
   speed: number;
   allowDriverApps: boolean;
@@ -79,10 +81,12 @@ export class Simulation {
       this.enqueue(async () => {
         if (this.socket !== socket) return;
         try {
-          await this.handle(fromSimulator.parse(JSON.parse(String(data))));
+          const begun = performance.now();
+          const message = fromSimulator.parse(JSON.parse(String(data)));
+          await this.handle(socket, message, performance.now() - begun);
         } catch (error) {
           console.error('Simulation stopped:', error);
-          this.send({ type: 'error', message: 'The backend could not process this message; see its log' });
+          this.send(socket, { type: 'error', message: 'The backend could not process this message; see its log' });
           socket.close();
         }
       });
@@ -125,7 +129,7 @@ export class Simulation {
 
   /** Tells the simulator about an offer. A driver app hears about it in the answer to its next update. */
   offer(offer: Offer): void {
-    if (this.run?.notSimulated.get(offer.driverId) !== 'human') this.send({ type: 'offer', offer });
+    if (this.run && this.run.notSimulated.get(offer.driverId) !== 'human') this.send(this.run.simulator, { type: 'offer', offer });
   }
 
   /** Turns a driver's note into an incident, and changes the ETA of every order it delays. */
@@ -201,10 +205,10 @@ export class Simulation {
   private async takeOver(socket: WebSocket, driverId: number): Promise<void> {
     const { run } = this;
     if (!run) return socket.close(DRIVER_CLOSED.unavailable, 'No shift is running');
-    if (!run.allowDriverApps) return socket.close(DRIVER_CLOSED.unavailable, 'A comparison is running, so nobody can drive now');
+    if (!run.allowDriverApps) return socket.close(DRIVER_CLOSED.unavailable, 'A measurement is running, so nobody can drive now');
     const { rows } = await this.pool.query<{ name: string; vehicle: string }>('SELECT name, vehicle FROM drivers WHERE id = $1', [driverId]);
     const { epoch, position, odometerM, work, job } = await changeControl(this.pool, this.osrmUrl, run.id, driverId, 'human');
-    if (run.notSimulated.get(driverId) !== 'human') this.send({ type: 'taken_over', driverId });
+    if (run.notSimulated.get(driverId) !== 'human') this.send(run.simulator, { type: 'taken_over', driverId });
     run.notSimulated.set(driverId, 'human');
 
     this.useDriverApp(socket, driverId);
@@ -247,7 +251,7 @@ export class Simulation {
   private async release(run: Run, socket: WebSocket, driverId: number): Promise<void> {
     const { position, odometerM, work, job } = await changeControl(this.pool, this.osrmUrl, run.id, driverId, 'simulator');
     run.notSimulated.set(driverId, 'returning');
-    this.send({ type: 'released', driverId, position, odometerM, job });
+    this.send(run.simulator, { type: 'released', driverId, position, odometerM, job });
     if (work?.offer) this.offer({ ...work.offer, orderId: work.order.id, driverId });
     socket.close(DRIVER_CLOSED.released, 'Released');
   }
@@ -261,29 +265,29 @@ export class Simulation {
     socket.send(JSON.stringify(message));
   }
 
-  private send(message: ToSimulator): void {
-    this.socket?.send(JSON.stringify(message));
+  private send(simulator: WebSocket, message: ToSimulator): void {
+    simulator.send(JSON.stringify(message));
   }
 
-  private async handle(message: FromSimulator): Promise<void> {
+  private async handle(simulator: WebSocket, message: FromSimulator, reading: number): Promise<void> {
     if (message.type === 'start') {
-      this.run = await this.start(message);
-      this.send({ type: 'started', runId: this.run.id });
+      this.run = await this.start(simulator, message);
+      this.send(simulator, { type: 'started', runId: this.run.id });
       return;
     }
     if (!this.run) throw new Error('The first message must be "start"');
     if (message.type === 'tick') {
-      const results = await this.tick(this.run, message);
-      this.send({ type: 'ack', tick: message.tick, results });
+      const { results, ...took } = await this.tick(this.run, message);
+      this.send(simulator, { type: 'ack', tick: message.tick, results, took: { reading, ...took } });
     } else {
       const summary = await this.finish(this.run);
       this.run = null;
       this.closeDriverApps('The shift is over');
-      this.send({ type: 'finished', summary });
+      this.send(simulator, { type: 'finished', summary });
     }
   }
 
-  private async start(message: StartMessage): Promise<Run> {
+  private async start(simulator: WebSocket, message: StartMessage): Promise<Run> {
     const now = new Date(message.now);
     const runId = await transaction(this.pool, async (tx) => {
       await tx.query(`UPDATE runs SET status = 'finished' WHERE status = 'active'`);
@@ -306,6 +310,8 @@ export class Simulation {
          FROM jsonb_to_recordset($1) AS d(id int, position jsonb)`,
         [drivers, id, now],
       );
+      // Otherwise PostgreSQL still thinks the table is small, and the first GPS save took 22 seconds with 8000 drivers
+      await tx.query('ANALYZE driver_state');
       await appendEvent(tx, { runId: id, name: 'run_started', occurredAt: now });
       return id;
     });
@@ -314,12 +320,13 @@ export class Simulation {
     this.closeDriverApps('A new shift is starting');
     const { policy, speed, allowDriverApps, now: startsAt } = message;
     return {
-      id: runId, policy, speed, allowDriverApps, now: startsAt, sentAt: Date.now(), gps: new GpsFilter(), hasIncidents: false, delaysUpdatedAt: 0,
+      id: runId, simulator, policy, speed, allowDriverApps, now: startsAt, sentAt: Date.now(), gps: new GpsFilter(), hasIncidents: false, delaysUpdatedAt: 0,
       notSimulated: new Map(),
     };
   }
 
-  private async tick(run: Run, message: TickMessage): Promise<ActionResult[]> {
+  private async tick(run: Run, message: TickMessage): Promise<{ results: ActionResult[] } & Omit<BackendTook, 'reading'>> {
+    const begun = performance.now();
     const now = new Date(message.now);
     run.now = message.now;
     run.sentAt = message.sentAt;
@@ -328,6 +335,7 @@ export class Simulation {
     const routes = message.routes.filter(simulated);
 
     await this.receiveFixes(run, message.fixes.filter(simulated));
+    const saved = performance.now();
     await this.pool.query('UPDATE runs SET sim_now = $2 WHERE id = $1', [run.id, now]);
 
     const results: ActionResult[] = [];
@@ -350,7 +358,7 @@ export class Simulation {
     if (actions.length || message.orders.length || expired || offers.length || checkIncidents) this.hub.eventsChanged();
     for (const [driverId, state] of run.notSimulated) if (state === 'returning') run.notSimulated.delete(driverId);
     for (const socket of this.driverApps.values()) this.sendToDriver(socket, { type: 'clock', now: message.now });
-    return results;
+    return { results, gps: saved - begun, orders: performance.now() - saved };
   }
 
   private async receiveFixes(run: Run, fixes: Fix[]): Promise<void> {

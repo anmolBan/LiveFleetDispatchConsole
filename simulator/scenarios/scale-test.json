@@ -1,0 +1,13 @@
+{
+  "name": "scale-test",
+  "seed": 1,
+  "startsAt": "2026-01-05T09:00:00+05:30",
+  "durationMinutes": 0.5,
+  "drivers": 1000,
+  "speed": 1,
+  "policy": "nearest",
+  "idle": "roam",
+  "orders": { "count": 10, "arriveMinutes": [0, 0.5], "deadlineMinutes": [35, 75] },
+  "gps": { "noiseM": 4, "badReadingChance": 0.01, "signalDropChance": 0.002, "signalDropSeconds": [5, 25] },
+  "behaviour": { "respondSeconds": [2, 8], "rejectChance": 0.05, "ignoreChance": 0.03, "stopSeconds": [45, 120] }
+}

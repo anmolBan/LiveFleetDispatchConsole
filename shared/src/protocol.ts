@@ -82,13 +82,16 @@ export type RunSummary = {
   choices: { ai: number; formula: number; noChoice: number };
 };
 
+/** Milliseconds the backend spent on one second: reading the message, showing and saving the GPS, and everything about orders. */
+export type BackendTook = { reading: number; gps: number; orders: number };
+
 export type ToSimulator =
   | { type: 'started'; runId: number }
   | { type: 'offer'; offer: Offer }
   /** A person drives now. The simulator must leave this driver alone until it is released. */
   | { type: 'taken_over'; driverId: number }
   | { type: 'released'; driverId: number; position: LonLat; odometerM: number; job: Job | null }
-  | { type: 'ack'; tick: number; results: ActionResult[] }
+  | { type: 'ack'; tick: number; results: ActionResult[]; took: BackendTook }
   | { type: 'finished'; summary: RunSummary }
   | { type: 'error'; message: string };
 
