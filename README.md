@@ -183,13 +183,22 @@ The automated test below sends 20 requests at the same moment instead.
 
 **Reconnect**
 1. Run `docker compose restart backend` while the page is open. This restarts both backends.
-2. The header shows "Reconnecting…" and recovers by itself. The simulator starts a new shift.
+2. The header shows "Reconnecting…" and recovers by itself. The standard shift starts again. If you had started another one,
+   run `docker compose up -d simulator`.
 
 **One of two backends fails**
-1. With the page open, run `docker kill fleet-dispatch-backend-1`. If the shift simply continues, the other one was playing it:
-   start this one again with `docker compose up -d`, then run `docker kill fleet-dispatch-backend-2`.
-2. The remaining backend takes over within seconds, and open pages recover by themselves. The shift starts again from the beginning.
-3. Bring the second backend back with `docker compose up -d`.
+1. These commands make sure that the second backend plays the standard shift. Run them one after another:
+
+   ```
+   docker stop fleet-dispatch-backend-1
+   docker compose restart --no-deps simulator
+   docker start fleet-dispatch-backend-1
+   ```
+2. Wait 15 seconds, open the dispatcher page, and run `docker kill fleet-dispatch-backend-2`.
+3. The first backend takes over within seconds, and open pages recover by themselves. The shift starts again from the beginning.
+4. Bring the second backend back with `docker compose up -d`.
+
+Only the standard shift starts again by itself. After a failure, a shift that you started with `docker compose run` stays stopped.
 
 **Add a dispatcher** (the password needs at least 10 characters)
 
